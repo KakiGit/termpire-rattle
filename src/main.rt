@@ -24,14 +24,211 @@ use ratterm::*;
 
 const COLS: usize = 100;
 const SCENE_ROWS: usize = 22;
-const PIX_W: usize = COLS;
-const PIX_H: usize = SCENE_ROWS * 2;
+const FB_W: usize = COLS * 2;       // 2x2 quadrant subpixels horizontally
+const FB_H: usize = SCENE_ROWS * 2; // 2 subpixels vertically
 const TOTAL_ROWS: usize = SCENE_ROWS + 2;
 const FPS: u32 = 30;
 const DT: f64 = 1.0 / FPS as f64;
 const RUN_SECONDS: f64 = 15.0;
 const VIEW_SCALE: f64 = 2.25;
+const VIEW_SCALE_X: f64 = VIEW_SCALE * 2.0;
 const DEFAULT_SEED: u64 = 0xD31B_0001_CAFE_BABE;
+const BIOME_CELL_W: f64 = 15.0;
+const BIOME_CELL_H: f64 = 13.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct Rgb {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+impl Rgb {
+    fn new(r: u8, g: u8, b: u8) -> Self {
+        Rgb { r, g, b }
+    }
+    fn hex(value: u32) -> Self {
+        Rgb {
+            r: ((value >> 16) & 0xff) as u8,
+            g: ((value >> 8) & 0xff) as u8,
+            b: (value & 0xff) as u8,
+        }
+    }
+    fn lerp(self, other: Rgb, amount: f64) -> Rgb {
+        let t = clamp(amount, 0.0, 1.0);
+        Rgb {
+            r: mix_u8(self.r, other.r, t),
+            g: mix_u8(self.g, other.g, t),
+            b: mix_u8(self.b, other.b, t),
+        }
+    }
+    fn shade(self, factor: f64) -> Rgb {
+        let f = clamp(factor, 0.0, 4.0);
+        Rgb {
+            r: clamp((self.r as f64) * f, 0.0, 255.0).round() as u8,
+            g: clamp((self.g as f64) * f, 0.0, 255.0).round() as u8,
+            b: clamp((self.b as f64) * f, 0.0, 255.0).round() as u8,
+        }
+    }
+    fn color(self) -> Color {
+        Color::Rgb(self.r, self.g, self.b)
+    }
+}
+
+fn mix_u8(a: u8, b: u8, t: f64) -> u8 {
+    clamp((a as f64) + ((b as f64) - (a as f64)) * t, 0.0, 255.0).round() as u8
+}
+
+const INK: Rgb = Rgb { r: 0xFF, g: 0xF6, b: 0xE8 };
+const MUTED: Rgb = Rgb { r: 0xC3, g: 0xB5, b: 0xE3 };
+const DIM: Rgb = Rgb { r: 0x8D, g: 0x7E, b: 0xB6 };
+const WHITE: Rgb = Rgb { r: 0xFF, g: 0xFD, b: 0xF8 };
+const CREAM: Rgb = Rgb { r: 0xFF, g: 0xF2, b: 0xD0 };
+const OUTLINE: Rgb = Rgb { r: 0x24, g: 0x16, b: 0x3F };
+const GOLD: Rgb = Rgb { r: 0xFF, g: 0xD1, b: 0x66 };
+const GOLD_BRIGHT: Rgb = Rgb { r: 0xFF, g: 0xF0, b: 0xB8 };
+const GOLD_DARK: Rgb = Rgb { r: 0xC8, g: 0x87, b: 0x2A };
+const PINK: Rgb = Rgb { r: 0xFF, g: 0x8F, b: 0xBF };
+const PINK_DARK: Rgb = Rgb { r: 0xC8, g: 0x5C, b: 0x7A };
+const MINT: Rgb = Rgb { r: 0x6F, g: 0xE7, b: 0xD2 };
+const SKY: Rgb = Rgb { r: 0x7C, g: 0xC8, b: 0xFF };
+const LAVENDER: Rgb = Rgb { r: 0xB6, g: 0x9C, b: 0xFF };
+const CORAL: Rgb = Rgb { r: 0xFF, g: 0x8A, b: 0x8A };
+const ORANGE: Rgb = Rgb { r: 0xFF, g: 0xB2, b: 0x6B };
+const BG: Rgb = Rgb { r: 0x09, g: 0x06, b: 0x17 };
+const SURFACE: Rgb = Rgb { r: 0x11, g: 0x0D, b: 0x26 };
+const BORDER: Rgb = Rgb { r: 0x3A, g: 0x2E, b: 0x70 };
+const BAR_BG: Rgb = Rgb { r: 0x24, g: 0x1B, b: 0x38 };
+const BAR_BG_ALT: Rgb = Rgb { r: 0x30, g: 0x24, b: 0x4A };
+const PAPER: Rgb = Rgb { r: 0xFF, g: 0xF8, b: 0xEB };
+const PAPER_WARM: Rgb = Rgb { r: 0xFF, g: 0xEC, b: 0xD2 };
+const PAPER_INK: Rgb = Rgb { r: 0x4A, g: 0x3B, b: 0x5C };
+const EDGE_PINK: Rgb = Rgb { r: 0xFF, g: 0x8F, b: 0xB3 };
+const TUNIC: Rgb = Rgb { r: 0x7D, g: 0x5F, b: 0xE8 };
+const SKIN: Rgb = Rgb { r: 0xFF, g: 0xE5, b: 0xCC };
+const BLUSH: Rgb = Rgb { r: 0xFF, g: 0x8F, b: 0xA8 };
+const MOUTH: Rgb = Rgb { r: 0xB4, g: 0x5A, b: 0x70 };
+const EYE: Rgb = Rgb { r: 0x2B, g: 0x1D, b: 0x3C };
+const SHADOW: Rgb = Rgb { r: 0x14, g: 0x10, b: 0x28 };
+const SLIME_BODY: Rgb = Rgb { r: 0x7B, g: 0xE4, b: 0x95 };
+const SLIME_LIGHT: Rgb = Rgb { r: 0xC8, g: 0xFF, b: 0xD9 };
+const SLIME_DARK: Rgb = Rgb { r: 0x2F, g: 0x9E, b: 0x6B };
+const BAT_BODY: Rgb = Rgb { r: 0x8B, g: 0x6C, b: 0xF6 };
+const BAT_DARK: Rgb = Rgb { r: 0x49, g: 0x35, b: 0x8F };
+const BAT_LIGHT: Rgb = Rgb { r: 0xC3, g: 0xB5, b: 0xFF };
+const WISP_CORE: Rgb = Rgb { r: 0xFF, g: 0xF4, b: 0xC7 };
+const FIRE_GLOW: Rgb = Rgb { r: 0xFF, g: 0x9A, b: 0x4A };
+
+const GLYPHS: [char; 16] = [
+    ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+];
+
+// ── Infinite Voronoi-blended biomes (8 palettes) ────────────────────────────
+
+fn hash2(x: i32, y: i32) -> u64 {
+    let mut value = ((x as u32 as u64).wrapping_mul(0x9E37_79B1))
+        ^ ((y as u32 as u64).wrapping_mul(0x85EB_CA77));
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7FEB_352D);
+    value ^= value >> 15;
+    value = value.wrapping_mul(0x846C_A68B);
+    value ^ (value >> 16)
+}
+
+fn hash_cell(cx: i32, cy: i32, seed: u64) -> u64 {
+    let mut value = seed
+        ^ ((cx as u32 as u64).wrapping_mul(0x9E37_79B1_85EB_CA87))
+        ^ ((cy as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+fn biome_palette(biome: usize) -> (Rgb, Rgb, Rgb) {
+    match biome {
+        0 => (Rgb::hex(0xA8E6B8), Rgb::hex(0x7FCB9A), Rgb::hex(0xFF9EC4)), // Meadow
+        1 => (Rgb::hex(0x6FBF8F), Rgb::hex(0x4E966E), Rgb::hex(0xFFE7A3)), // Forest
+        2 => (Rgb::hex(0xFFE7B0), Rgb::hex(0xF2D28F), Rgb::hex(0xFF9EC4)), // Beach
+        3 => (Rgb::hex(0xF6C98A), Rgb::hex(0xE0A96D), Rgb::hex(0xFF8FA8)), // Desert
+        4 => (Rgb::hex(0xE8F6FF), Rgb::hex(0xCFE6F5), Rgb::hex(0xB8A7FF)), // Snow
+        5 => (Rgb::hex(0xF2B36B), Rgb::hex(0xD98A4C), Rgb::hex(0xFFE7A3)), // Autumn
+        6 => (Rgb::hex(0x7FA98F), Rgb::hex(0x5F8778), Rgb::hex(0xE3FF9C)), // Swamp
+        _ => (Rgb::hex(0xC7B8F5), Rgb::hex(0xA58BE8), Rgb::hex(0x8FE3D1)), // Crystal
+    }
+}
+
+fn biome_name(biome: usize) -> &'static str {
+    match biome {
+        0 => "Meadow",
+        1 => "Forest",
+        2 => "Beach",
+        3 => "Desert",
+        4 => "Snowfield",
+        5 => "Autumn",
+        6 => "Swamp",
+        _ => "Crystal",
+    }
+}
+
+fn biome_at(seed: u64, x: f64, y: f64) -> usize {
+    let cx = (x / BIOME_CELL_W).floor() as i32;
+    let cy = (y / BIOME_CELL_H).floor() as i32;
+    let mut best = 0usize;
+    let mut best_d = 1.0e30;
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            let h = hash_cell(cx + ox, cy + oy, seed);
+            let fx = ((h & 0xffff) as f64) / 65535.0;
+            let fy = (((h >> 16) & 0xffff) as f64) / 65535.0;
+            let site_x = ((cx + ox) as f64 + 0.16 + 0.68 * fx) * BIOME_CELL_W;
+            let site_y = ((cy + oy) as f64 + 0.16 + 0.68 * fy) * BIOME_CELL_H;
+            let dx = x - site_x;
+            let dy = (y - site_y) * 1.15;
+            let d = dx * dx + dy * dy;
+            if d < best_d {
+                best_d = d;
+                best = ((h >> 32) % 8) as usize;
+            }
+        }
+    }
+    best
+}
+
+fn terrain_color(seed: u64, x: f64, y: f64) -> Rgb {
+    let cx = (x / BIOME_CELL_W).floor() as i32;
+    let cy = (y / BIOME_CELL_H).floor() as i32;
+    let mut total = 0.0;
+    let mut red = 0.0;
+    let mut green = 0.0;
+    let mut blue = 0.0;
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            let h = hash_cell(cx + ox, cy + oy, seed);
+            let fx = ((h & 0xffff) as f64) / 65535.0;
+            let fy = (((h >> 16) & 0xffff) as f64) / 65535.0;
+            let biome = ((h >> 32) % 8) as usize;
+            let site_x = ((cx + ox) as f64 + 0.16 + 0.68 * fx) * BIOME_CELL_W;
+            let site_y = ((cy + oy) as f64 + 0.16 + 0.68 * fy) * BIOME_CELL_H;
+            let dx = x - site_x;
+            let dy = (y - site_y) * 1.15;
+            let d2 = dx * dx + dy * dy + 18.0;
+            let weight = 1.0 / (d2 * d2);
+            let (base, _, _) = biome_palette(biome);
+            red += (base.r as f64) * weight;
+            green += (base.g as f64) * weight;
+            blue += (base.b as f64) * weight;
+            total += weight;
+        }
+    }
+    let inv = 1.0 / total.max(0.000001);
+    Rgb {
+        r: clamp(red * inv, 0.0, 255.0).round() as u8,
+        g: clamp(green * inv, 0.0, 255.0).round() as u8,
+        b: clamp(blue * inv, 0.0, 255.0).round() as u8,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Rng {
@@ -99,6 +296,7 @@ struct Particle {
 }
 
 struct Game {
+    seed: u64,
     hx: f64,
     hy: f64,
     hp: f64,
@@ -122,6 +320,7 @@ struct Game {
 impl Game {
     fn new(seed: u64) -> Self {
         Game {
+            seed,
             hx: 0.0,
             hy: 0.0,
             hp: 100.0,
@@ -476,220 +675,581 @@ fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-fn xterm(r: u8, g: u8, b: u8) -> u8 {
-    let rq = (r as u32 * 5 + 127) / 255;
-    let gq = (g as u32 * 5 + 127) / 255;
-    let bq = (b as u32 * 5 + 127) / 255;
-    (16 + 36 * rq + 6 * gq + bq) as u8
-}
+// ── RGB framebuffer primitives (2×2 quadrant subpixels) ─────────────────────
 
-fn plot(fb: &mut Vec<u8>, x: i32, y: i32, color: u8) {
-    if x < 0 || y < 0 || x >= PIX_W as i32 || y >= PIX_H as i32 {
+fn plot(fb: &mut Vec<Rgb>, w: i32, h: i32, x: i32, y: i32, color: Rgb) {
+    if x < 0 || y < 0 || x >= w || y >= h {
         return;
     }
-    fb[y as usize * PIX_W + x as usize] = color;
+    fb[y as usize * w as usize + x as usize] = color;
 }
 
-fn fill_circle(fb: &mut Vec<u8>, cx: i32, cy: i32, r: i32, color: u8) {
-    let rr = r * r;
-    for dy in -r..=r {
-        for dx in -r..=r {
-            if dx * dx + dy * dy <= rr {
-                plot(fb, cx + dx, cy + dy, color);
+fn blend_px(fb: &mut Vec<Rgb>, w: i32, h: i32, x: i32, y: i32, color: Rgb, amount: f64) {
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return;
+    }
+    let idx = y as usize * w as usize + x as usize;
+    fb[idx] = fb[idx].lerp(color, amount);
+}
+
+fn fill_rect(fb: &mut Vec<Rgb>, w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32, color: Rgb) {
+    if rw <= 0 || rh <= 0 {
+        return;
+    }
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w);
+    let y1 = (y + rh).min(h);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            fb[py as usize * w as usize + px as usize] = color;
+        }
+    }
+}
+
+fn blend_rect(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    x: i32,
+    y: i32,
+    rw: i32,
+    rh: i32,
+    color: Rgb,
+    amount: f64,
+) {
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + rw).min(w);
+    let y1 = (y + rh).min(h);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            blend_px(fb, w, h, px, py, color, amount);
+        }
+    }
+}
+
+fn fill_ellipse(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+) {
+    if rx <= 0 || ry <= 0 {
+        return;
+    }
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            if dx * dx * ry2 + dy * dy * rx2 <= rx2 * ry2 {
+                plot(fb, w, h, cx + dx, cy + dy, color);
             }
         }
     }
 }
 
-fn draw_diamond(fb: &mut Vec<u8>, cx: i32, cy: i32, r: i32, color: u8) {
-    for dy in -r..=r {
-        let span = r - dy.abs();
+fn blend_ellipse(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+    amount: f64,
+) {
+    if rx <= 0 || ry <= 0 {
+        return;
+    }
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            if dx * dx * ry2 + dy * dy * rx2 <= rx2 * ry2 {
+                blend_px(fb, w, h, cx + dx, cy + dy, color, amount);
+            }
+        }
+    }
+}
+
+fn fill_diamond(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+) {
+    if rx <= 0 || ry <= 0 {
+        return;
+    }
+    for dy in -ry..=ry {
+        let span = rx * (ry - dy.abs()) / ry;
         for dx in -span..=span {
-            plot(fb, cx + dx, cy + dy, color);
+            plot(fb, w, h, cx + dx, cy + dy, color);
         }
     }
 }
 
-fn draw_slime(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
-    let body = if flash { 230 } else { 78 };
-    let shade = if flash { 228 } else { 35 };
-    fill_circle(fb, cx, cy - 1, 3, shade);
-    fill_circle(fb, cx - 1, cy - 2, 2, body);
-    fill_circle(fb, cx + 1, cy - 2, 2, body);
-    fill_circle(fb, cx, cy - 1, 2, body);
-    plot(fb, cx - 1, cy - 2, 16);
-    plot(fb, cx + 1, cy - 2, 16);
-    plot(fb, cx - 2, cy + 1, shade);
-    plot(fb, cx + 2, cy + 1, shade);
+/// Draw one square logical pixel (10×10 px on screen): 2 subpixels wide, 1 tall.
+fn block(fb: &mut Vec<Rgb>, w: i32, h: i32, lx: i32, ly: i32, color: Rgb) {
+    fill_rect(fb, w, h, lx * 2, ly, 2, 1, color);
 }
 
-fn draw_bat(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
-    let body = if flash { 230 } else { 141 };
-    fill_circle(fb, cx, cy, 2, body);
-    plot(fb, cx - 3, cy - 1, body);
-    plot(fb, cx - 4, cy - 2, body);
-    plot(fb, cx + 3, cy - 1, body);
-    plot(fb, cx + 4, cy - 2, body);
-    plot(fb, cx - 1, cy - 1, 231);
-    plot(fb, cx + 1, cy - 1, 231);
+fn world_fx(g: &Game, wx: f64) -> f64 {
+    (wx - g.hx) * VIEW_SCALE_X + (FB_W as f64) * 0.5
 }
 
-fn draw_wisp(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
-    let body = if flash { 230 } else { 80 };
-    let halo = 30;
-    fill_circle(fb, cx, cy, 4, halo);
-    fill_circle(fb, cx, cy, 2, body);
-    plot(fb, cx - 1, cy - 1, 231);
-    plot(fb, cx + 1, cy - 1, 231);
+fn world_fy(g: &Game, wy: f64) -> f64 {
+    (wy - g.hy) * VIEW_SCALE + (FB_H as f64) * 0.5
 }
 
-fn draw_hero(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
-    let body = if flash { 231 } else { 220 };
-    let shade = if flash { 230 } else { 178 };
-    // Ears, round body, little crown.
-    plot(fb, cx - 3, cy - 5, shade);
-    plot(fb, cx - 2, cy - 5, body);
-    plot(fb, cx + 2, cy - 5, body);
-    plot(fb, cx + 3, cy - 5, shade);
-    fill_circle(fb, cx, cy, 5, shade);
-    fill_circle(fb, cx - 1, cy - 1, 4, body);
-    fill_circle(fb, cx + 1, cy - 1, 4, body);
-    fill_circle(fb, cx, cy, 4, body);
-    fill_circle(fb, cx, cy + 1, 2, 230);
-    plot(fb, cx - 2, cy, 52);
-    plot(fb, cx + 2, cy, 52);
-    plot(fb, cx - 1, cy + 2, 203);
-    plot(fb, cx + 1, cy + 2, 203);
-    // Sparkling focus ring.
-    for p in [
-        (-7, 0),
-        (7, 0),
-        (0, -7),
-        (0, 7),
-        (-5, -5),
-        (5, -5),
-        (-5, 5),
-        (5, 5),
-    ] {
-        plot(fb, cx + p.0, cy + p.1, 228);
+fn world_lx(g: &Game, wx: f64) -> i32 {
+    ((wx - g.hx) * VIEW_SCALE + (COLS as f64) * 0.5).round() as i32
+}
+
+fn world_ly(g: &Game, wy: f64) -> i32 {
+    ((wy - g.hy) * VIEW_SCALE + (SCENE_ROWS as f64)).round() as i32
+}
+
+fn particle_color(code: u8) -> Rgb {
+    match code {
+        114 => SLIME_BODY,
+        177 => BAT_BODY,
+        80 => LAVENDER,
+        228 | 226 => GOLD_BRIGHT,
+        230 => CREAM,
+        203 | 204 => PINK,
+        87 => MINT,
+        231 => WHITE,
+        246 => SKY,
+        _ => GOLD,
     }
 }
 
-fn render_world(g: &Game) -> Vec<u8> {
-    let mut fb = vec![0u8; PIX_W * PIX_H];
-    let cx = PIX_W as f64 * 0.5;
-    let cy = PIX_H as f64 * 0.5;
-    let biome = clamp((g.hx * 0.035).sin() * 0.5 + 0.5, 0.0, 1.0);
-    // Ground: a clean darkened meadow / crystal gradient with sparse soft dust.
-    for y in 0..PIX_H {
-        let ty = y as f64 / (PIX_H - 1) as f64;
-        for x in 0..PIX_W {
-            let wx = g.hx + (x as f64 - cx) / VIEW_SCALE;
-            let wy = g.hy + (y as f64 - cy) / VIEW_SCALE;
-            let dx = (x as f64 - cx) / (PIX_W as f64 * 0.55);
-            let dy = (y as f64 - cy) / (PIX_H as f64 * 0.60);
-            let glow = clamp(1.0 - (dx * dx + dy * dy).sqrt(), 0.0, 1.0);
-            let r = 22.0 + 6.0 * ty + biome * (12.0 - 2.0 * ty) + glow * 9.0;
-            let gg = 38.0 + 44.0 * ty + biome * (-14.0 + 2.0 * ty) + glow * 13.0;
-            let b = 68.0 + 16.0 * ty + biome * (2.0 + 14.0 * ty) + glow * 16.0;
-            let mut color = xterm(r as u8, gg as u8, b as u8);
-            let cell_x = (wx * 2.7).floor() as i32;
-            let cell_y = (wy * 2.7).floor() as i32;
-            let h = (cell_x as u32).wrapping_mul(73856093) ^ (cell_y as u32).wrapping_mul(19349663);
-            let h = h ^ (h >> 13);
-            if h % 89 == 0 {
-                color = xterm((r + 16.0) as u8, (gg + 15.0) as u8, (b + 16.0) as u8);
-            } else if h % 131 == 0 {
-                color = xterm((r * 0.80) as u8, (gg * 0.80) as u8, (b * 0.80) as u8);
+fn draw_biome_decor(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
+    const GRID_X: f64 = 5.6;
+    const GRID_Y: f64 = 4.7;
+    let world_w = (FB_W as f64) / VIEW_SCALE_X;
+    let world_h = (FB_H as f64) / VIEW_SCALE;
+    let left = g.hx - world_w * 0.5;
+    let top = g.hy - world_h * 0.5;
+    let gx0 = ((left / GRID_X).floor() as i32) - 1;
+    let gy0 = ((top / GRID_Y).floor() as i32) - 1;
+    let gx1 = (((left + world_w) / GRID_X).ceil() as i32) + 1;
+    let gy1 = (((top + world_h) / GRID_Y).ceil() as i32) + 1;
+    for gy in gy0..=gy1 {
+        for gx in gx0..=gx1 {
+            let hashed = hash2(gx, gy);
+            if hashed % 4 == 0 {
+                continue;
             }
-            fb[y * PIX_W + x] = color;
-        }
-    }
-
-    // Click / drag movement destination.
-    if let Some((tx, ty)) = g.move_target {
-        let sx = ((tx - g.hx) * VIEW_SCALE + cx).round() as i32;
-        let sy = ((ty - g.hy) * VIEW_SCALE + cy).round() as i32;
-        draw_diamond(&mut fb, sx, sy, 2, 246);
-        plot(&mut fb, sx, sy, 230);
-    }
-
-    // Pickups (late update wins ties by drawing after ground, before actors).
-    for p in &g.pickups {
-        let sx = ((p.x - g.hx) * VIEW_SCALE + cx).round() as i32;
-        let sy = ((p.y - g.hy) * VIEW_SCALE + cy).round() as i32;
-        let color = if p.kind == 0 { 220 } else { 204 };
-        draw_diamond(&mut fb, sx, sy, 2, color);
-        plot(&mut fb, sx, sy, 231);
-    }
-
-    // Enemies.
-    for e in &g.enemies {
-        let sx = ((e.x - g.hx) * VIEW_SCALE + cx).round() as i32;
-        let sy = ((e.y - g.hy) * VIEW_SCALE + cy).round() as i32;
-        match e.kind {
-            0 => draw_slime(&mut fb, sx, sy, e.flash > 0.0),
-            1 => draw_bat(&mut fb, sx, sy, e.flash > 0.0),
-            _ => draw_wisp(&mut fb, sx, sy, e.flash > 0.0),
-        }
-        // Tiny hp pips above wounded enemies.
-        if e.hp < e.max_hp && e.hp > 0.0 {
-            let pips = ((e.hp / e.max_hp) * 4.0).ceil() as i32;
-            for p in 0..pips {
-                plot(&mut fb, sx - 2 + p, sy - 6, 228);
+            let jx = ((hashed & 7) as f64) / 7.0;
+            let jy = (((hashed >> 3) & 7) as f64) / 7.0;
+            let wx = ((gx as f64) + jx) * GRID_X;
+            let wy = ((gy as f64) + jy) * GRID_Y;
+            let lx = world_lx(g, wx);
+            let ly = world_ly(g, wy);
+            if lx < -4 || ly < -4 || lx > COLS as i32 + 4 || ly > SCENE_ROWS as i32 * 2 + 4 {
+                continue;
+            }
+            let biome = biome_at(g.seed, wx, wy);
+            let (_, shade, accent) = biome_palette(biome);
+            match biome {
+                0 | 1 | 5 => {
+                    if hashed % 3 == 0 {
+                        block(fb, w, h, lx, ly, CREAM);
+                        block(fb, w, h, lx + 1, ly, accent);
+                        block(fb, w, h, lx - 1, ly, accent);
+                        block(fb, w, h, lx, ly + 1, accent);
+                        block(fb, w, h, lx, ly - 1, accent);
+                    } else {
+                        block(fb, w, h, lx, ly, shade.shade(0.9));
+                        block(fb, w, h, lx + 1, ly - 1, shade);
+                        block(fb, w, h, lx - 1, ly + 1, shade);
+                    }
+                }
+                2 | 3 => {
+                    block(fb, w, h, lx, ly, accent);
+                    block(fb, w, h, lx + 1, ly, CREAM);
+                    block(fb, w, h, lx - 1, ly + 1, shade);
+                }
+                4 => {
+                    block(fb, w, h, lx, ly, CREAM);
+                    block(fb, w, h, lx + 1, ly, accent);
+                    block(fb, w, h, lx - 1, ly, accent);
+                    block(fb, w, h, lx, ly + 1, accent);
+                    block(fb, w, h, lx, ly - 1, accent);
+                }
+                6 => {
+                    block(fb, w, h, lx, ly, shade.shade(0.8));
+                    block(fb, w, h, lx + 1, ly, shade.shade(0.8));
+                    block(fb, w, h, lx, ly - 1, accent);
+                }
+                _ => {
+                    block(fb, w, h, lx, ly, accent);
+                    block(fb, w, h, lx + 1, ly, accent);
+                    block(fb, w, h, lx - 1, ly, accent);
+                    block(fb, w, h, lx, ly - 1, CREAM);
+                    block(fb, w, h, lx, ly + 1, accent.shade(0.85));
+                }
             }
         }
     }
+}
 
-    // Hero at the centre of the camera.
-    let hcx = cx.round() as i32;
-    let hcy = cy.round() as i32;
-    draw_hero(&mut fb, hcx, hcy, g.flash > 0.0);
+// ── Animated truecolor sprites ──────────────────────────────────────────────
 
-    // Orbiting blades.
-    let orbit = 5.1 * VIEW_SCALE;
-    let a = g.time * 4.3;
+fn draw_slime(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+    let wobble = ((time * 8.0 + phase).sin() * 1.1).round() as i32;
+    let rx = 7 + wobble;
+    let ry = 4;
+    blend_ellipse(fb, w, h, cx, cy + 4, rx + 2, 1, SHADOW, 0.36);
+    fill_ellipse(fb, w, h, cx, cy, rx + 1, ry + 1, OUTLINE);
+    let body = if flash { WHITE } else { SLIME_BODY };
+    let dark = if flash { CREAM } else { SLIME_DARK };
+    let light = if flash { WHITE } else { SLIME_LIGHT };
+    fill_ellipse(fb, w, h, cx, cy, rx, ry, dark);
+    fill_ellipse(fb, w, h, cx, cy - 1, rx - 1, (ry - 1).max(1), body);
+    blend_ellipse(fb, w, h, cx - 3, cy - 2, 3, 1, light, 0.72);
+    fill_ellipse(fb, w, h, cx - 3, cy - 1, 1, 1, EYE);
+    fill_ellipse(fb, w, h, cx + 3, cy - 1, 1, 1, EYE);
+    plot(fb, w, h, cx - 3, cy - 2, WHITE);
+    plot(fb, w, h, cx + 3, cy - 2, WHITE);
+    blend_ellipse(fb, w, h, cx - 5, cy + 1, 2, 1, BLUSH, 0.75);
+    blend_ellipse(fb, w, h, cx + 5, cy + 1, 2, 1, BLUSH, 0.75);
+    fill_rect(fb, w, h, cx - 1, cy + 2, 2, 1, MOUTH);
+}
+
+fn draw_bat(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+    let flap = ((time * 16.0 + phase).sin() * 1.8).round() as i32;
+    blend_ellipse(fb, w, h, cx, cy + 4, 8, 1, SHADOW, 0.34);
+    let body = if flash { WHITE } else { BAT_BODY };
+    let dark = if flash { CREAM } else { BAT_DARK };
+    let light = if flash { WHITE } else { BAT_LIGHT };
+    fill_ellipse(fb, w, h, cx - 7, cy - flap, 5, 2, OUTLINE);
+    fill_ellipse(fb, w, h, cx - 7, cy - flap, 4, 1, dark);
+    fill_ellipse(fb, w, h, cx - 5, cy - flap - 1, 2, 1, body);
+    fill_ellipse(fb, w, h, cx + 7, cy + flap, 5, 2, OUTLINE);
+    fill_ellipse(fb, w, h, cx + 7, cy + flap, 4, 1, dark);
+    fill_ellipse(fb, w, h, cx + 5, cy + flap - 1, 2, 1, body);
+    fill_rect(fb, w, h, cx - 3, cy - 4, 2, 2, OUTLINE);
+    fill_rect(fb, w, h, cx + 1, cy - 4, 2, 2, OUTLINE);
+    fill_ellipse(fb, w, h, cx, cy, 4, 3, OUTLINE);
+    fill_ellipse(fb, w, h, cx, cy, 3, 2, body);
+    blend_ellipse(fb, w, h, cx - 1, cy - 1, 2, 1, light, 0.7);
+    fill_rect(fb, w, h, cx - 2, cy - 1, 1, 1, GOLD_BRIGHT);
+    fill_rect(fb, w, h, cx + 1, cy - 1, 1, 1, GOLD_BRIGHT);
+}
+
+fn draw_wisp(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+    let pulse = (time * 4.0 + phase).sin() * 0.5 + 0.5;
+    let grx = (12.0 + 2.0 * pulse).round() as i32;
+    let gry = (6.0 + pulse).round() as i32;
+    blend_ellipse(fb, w, h, cx, cy, grx, gry, LAVENDER, 0.10 + 0.05 * pulse);
+    blend_ellipse(fb, w, h, cx, cy, 7, 3, PINK, 0.14);
+    let dark = if flash { CREAM } else { LAVENDER };
+    let light = if flash { WHITE } else { WISP_CORE };
+    fill_ellipse(fb, w, h, cx, cy, 4, 3, OUTLINE);
+    fill_ellipse(fb, w, h, cx, cy, 3, 2, dark);
+    fill_ellipse(fb, w, h, cx, cy - 1, 2, 1, light);
+    fill_rect(fb, w, h, cx - 2, cy, 1, 1, EYE);
+    fill_rect(fb, w, h, cx + 1, cy, 1, 1, EYE);
+    blend_ellipse(fb, w, h, cx - 2, cy + 1, 1, 1, BLUSH, 0.7);
+    blend_ellipse(fb, w, h, cx + 2, cy + 1, 1, 1, BLUSH, 0.7);
+    let angle = time * 3.0 + phase;
+    let ox = (angle.cos() * 10.0).round() as i32;
+    let oy = (angle.sin() * 5.0).round() as i32;
+    blend_ellipse(fb, w, h, cx + ox, cy + oy, 3, 1, PINK, 0.35);
+    plot(fb, w, h, cx + ox, cy + oy, WHITE);
+}
+
+fn draw_pickup(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    kind: usize,
+    time: f64,
+    phase: f64,
+) {
+    let pulse = (time * 5.0 + phase).sin() * 0.5 + 0.5;
+    let color = if kind == 0 { GOLD } else { PINK };
+    let bright = if kind == 0 { GOLD_BRIGHT } else { CORAL };
+    let grx = (8.0 + 2.0 * pulse).round() as i32;
+    let gry = (4.0 + pulse).round() as i32;
+    blend_ellipse(fb, w, h, cx, cy, grx, gry, color, 0.2);
+    blend_ellipse(fb, w, h, cx, cy + 4, 5, 1, SHADOW, 0.3);
+    if kind == 0 {
+        fill_diamond(fb, w, h, cx, cy, 5, 3, OUTLINE);
+        fill_diamond(fb, w, h, cx, cy, 4, 2, color);
+        fill_rect(fb, w, h, cx - 2, cy - 1, 2, 1, WHITE);
+        plot(fb, w, h, cx + 2, cy + 1, bright);
+    } else {
+        fill_ellipse(fb, w, h, cx - 2, cy - 1, 2, 2, OUTLINE);
+        fill_ellipse(fb, w, h, cx + 2, cy - 1, 2, 2, OUTLINE);
+        fill_diamond(fb, w, h, cx, cy + 1, 4, 2, OUTLINE);
+        fill_ellipse(fb, w, h, cx - 2, cy - 1, 1, 1, color);
+        fill_ellipse(fb, w, h, cx + 2, cy - 1, 1, 1, color);
+        fill_diamond(fb, w, h, cx, cy + 1, 3, 2, color);
+        plot(fb, w, h, cx - 2, cy - 2, WHITE);
+    }
+    let sx = (time * 2.2 + phase).sin();
+    if sx > 0.4 {
+        plot(fb, w, h, cx + 6, cy - 4, WHITE);
+        plot(fb, w, h, cx + 5, cy - 4, bright);
+        plot(fb, w, h, cx + 7, cy - 4, bright);
+        plot(fb, w, h, cx + 6, cy - 5, bright);
+        plot(fb, w, h, cx + 6, cy - 3, bright);
+    }
+}
+
+fn draw_hero(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, flash: bool, ring: bool) {
+    blend_ellipse(fb, w, h, cx, cy + 7, 11, 2, SHADOW, 0.42);
+    let tunic = if flash { WHITE } else { TUNIC };
+    let gold = if flash { WHITE } else { GOLD };
+    let gold_hi = if flash { WHITE } else { GOLD_BRIGHT };
+    let skin = if flash { WHITE } else { SKIN };
+    // Cloak / tunic.
+    fill_ellipse(fb, w, h, cx, cy + 4, 11, 5, OUTLINE);
+    fill_ellipse(fb, w, h, cx, cy + 4, 10, 4, tunic);
+    fill_ellipse(fb, w, h, cx, cy + 5, 8, 3, tunic.shade(0.78));
+    fill_rect(fb, w, h, cx - 2, cy + 3, 4, 1, GOLD_DARK);
+    fill_rect(fb, w, h, cx - 1, cy + 4, 2, 1, GOLD);
+    // Ears.
+    fill_ellipse(fb, w, h, cx - 7, cy - 6, 4, 3, OUTLINE);
+    fill_ellipse(fb, w, h, cx - 7, cy - 6, 3, 2, gold);
+    plot(fb, w, h, cx - 7, cy - 6, BLUSH);
+    fill_ellipse(fb, w, h, cx + 7, cy - 6, 4, 3, OUTLINE);
+    fill_ellipse(fb, w, h, cx + 7, cy - 6, 3, 2, gold);
+    plot(fb, w, h, cx + 7, cy - 6, BLUSH);
+    // Head and face.
+    fill_ellipse(fb, w, h, cx, cy - 1, 11, 6, OUTLINE);
+    fill_ellipse(fb, w, h, cx, cy - 1, 10, 5, gold);
+    blend_ellipse(fb, w, h, cx - 3, cy - 3, 6, 2, gold_hi, 0.72);
+    fill_ellipse(fb, w, h, cx, cy + 1, 6, 3, skin);
+    fill_rect(fb, w, h, cx - 4, cy - 1, 2, 2, EYE);
+    fill_rect(fb, w, h, cx + 2, cy - 1, 2, 2, EYE);
+    plot(fb, w, h, cx - 4, cy - 1, WHITE);
+    plot(fb, w, h, cx + 2, cy - 1, WHITE);
+    blend_ellipse(fb, w, h, cx - 5, cy + 2, 2, 1, BLUSH, 0.75);
+    blend_ellipse(fb, w, h, cx + 5, cy + 2, 2, 1, BLUSH, 0.75);
+    fill_rect(fb, w, h, cx - 1, cy + 2, 2, 1, MOUTH);
+    // Little crown.
+    fill_rect(fb, w, h, cx - 5, cy - 9, 11, 2, OUTLINE);
+    fill_rect(fb, w, h, cx - 4, cy - 10, 3, 2, GOLD_DARK);
+    fill_rect(fb, w, h, cx - 1, cy - 11, 3, 3, GOLD);
+    fill_rect(fb, w, h, cx + 2, cy - 10, 3, 2, GOLD_DARK);
+    fill_rect(fb, w, h, cx - 4, cy - 9, 9, 1, gold);
+    plot(fb, w, h, cx, cy - 10, PINK);
+    // Orbiting focus sparkles.
+    if ring {
+        let rot = time * 1.4;
+        let points = [0.0, 0.785398, 1.570796, 2.356194, 3.141593, 3.926991, 4.712389, 5.497787];
+        for i in 0..8 {
+            let a = rot + points[i];
+            let ox = (a.cos() * 16.0).round() as i32;
+            let oy = (a.sin() * 8.0).round() as i32;
+            let c = if i % 2 == 0 { GOLD_BRIGHT } else { PINK };
+            if i % 2 == 0 {
+                blend_ellipse(fb, w, h, cx + ox, cy + oy, 3, 1, c, 0.3);
+            }
+            plot(fb, w, h, cx + ox, cy + oy, WHITE);
+            plot(fb, w, h, cx + ox - 1, cy + oy, c);
+            plot(fb, w, h, cx + ox + 1, cy + oy, c);
+        }
+    }
+}
+
+fn draw_blades(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, cx: i32, cy: i32) {
+    let orbit_x = 5.1 * VIEW_SCALE * 2.0;
+    let orbit_y = 5.1 * VIEW_SCALE;
     for dir in [1.0, -1.0] {
-        let bx = (cx + dir * a.cos() * orbit).round() as i32;
-        let by = (cy + dir * a.sin() * orbit).round() as i32;
-        for d in -2..=2 {
-            plot(&mut fb, bx + d, by, 226);
-            plot(&mut fb, bx, by + d, 228);
+        for trail in 0..3 {
+            let a = g.time * 4.3 - dir * trail as f64 * 0.16;
+            let bx = (cx as f64 + dir * a.cos() * orbit_x).round() as i32;
+            let by = (cy as f64 + dir * a.sin() * orbit_y).round() as i32;
+            if trail > 0 {
+                blend_ellipse(fb, w, h, bx, by, 5 - trail, 2, GOLD, 0.16);
+                continue;
+            }
+            blend_ellipse(fb, w, h, bx, by, 8, 4, GOLD, 0.28);
+            fill_ellipse(fb, w, h, bx, by, 4, 2, GOLD_DARK);
+            fill_ellipse(fb, w, h, bx, by, 3, 2, GOLD);
+            fill_ellipse(fb, w, h, bx, by, 2, 1, GOLD_BRIGHT);
+            fill_rect(fb, w, h, bx - 1, by, 3, 1, WHITE);
+            fill_rect(fb, w, h, bx, by - 2, 1, 5, GOLD_BRIGHT);
+            plot(fb, w, h, bx, by, WHITE);
         }
-        plot(&mut fb, bx, by, 231);
+    }
+}
+
+fn draw_bolts(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
+    for b in &g.bolts {
+        for k in 0..4 {
+            let back = k as f64 * 0.014;
+            let sx = world_fx(g, b.x - b.vx * back).round() as i32;
+            let sy = world_fy(g, b.y - b.vy * back).round() as i32;
+            let amount = 0.42 - k as f64 * 0.09;
+            blend_ellipse(fb, w, h, sx, sy, 5 - k, 2, MINT, amount.max(0.08));
+            if k >= 2 {
+                plot(fb, w, h, sx, sy, SKY);
+            }
+        }
+        let sx = world_fx(g, b.x).round() as i32;
+        let sy = world_fy(g, b.y).round() as i32;
+        blend_ellipse(fb, w, h, sx, sy, 7, 3, SKY, 0.32);
+        fill_ellipse(fb, w, h, sx, sy, 4, 2, MINT);
+        fill_ellipse(fb, w, h, sx, sy, 2, 1, CREAM);
+        plot(fb, w, h, sx, sy, WHITE);
+        fill_rect(fb, w, h, sx - 1, sy, 3, 1, WHITE);
+    }
+}
+
+fn draw_move_target(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, sx: i32, sy: i32) {
+    let pulse = (g.time * 6.0).sin() * 0.5 + 0.5;
+    let rx = (8.0 + 2.0 * pulse).round() as i32;
+    let ry = (4.0 + pulse).round() as i32;
+    blend_ellipse(fb, w, h, sx, sy, rx + 3, ry + 2, GOLD, 0.14);
+    fill_diamond(fb, w, h, sx, sy, rx, ry, GOLD_DARK);
+    fill_diamond(fb, w, h, sx, sy, rx - 2, ry - 1, PAPER);
+    fill_diamond(fb, w, h, sx, sy, 2, 1, GOLD);
+    plot(fb, w, h, sx, sy, PINK);
+    fill_rect(fb, w, h, sx - 1, sy, 3, 1, PINK);
+    fill_rect(fb, w, h, sx, sy - 1, 1, 3, PINK);
+}
+
+fn render_world(g: &Game) -> Vec<Rgb> {
+    let w = FB_W as i32;
+    let h = FB_H as i32;
+    let mut fb = vec![Rgb::default(); FB_W * FB_H];
+    let cx = FB_W as f64 * 0.5;
+    let cy = FB_H as f64 * 0.5;
+    // Infinite 8-biome terrain, sampled at full quadrant subpixel resolution.
+    for y in 0..FB_H {
+        let wy = g.hy + (y as f64 - cy) / VIEW_SCALE;
+        for x in 0..FB_W {
+            let wx = g.hx + (x as f64 - cx) / VIEW_SCALE_X;
+            fb[y * FB_W + x] = terrain_color(g.seed, wx, wy);
+        }
+    }
+    draw_biome_decor(&mut fb, w, h, g);
+
+    if let Some((tx, ty)) = g.move_target {
+        let sx = world_fx(g, tx).round() as i32;
+        let sy = world_fy(g, ty).round() as i32;
+        draw_move_target(&mut fb, w, h, g, sx, sy);
     }
 
-    // Bolts and particles.
-    for b in &g.bolts {
-        let sx = ((b.x - g.hx) * VIEW_SCALE + cx).round() as i32;
-        let sy = ((b.y - g.hy) * VIEW_SCALE + cy).round() as i32;
-        plot(&mut fb, sx, sy, 231);
-        plot(&mut fb, sx - 1, sy, 87);
-        plot(&mut fb, sx + 1, sy, 87);
-        plot(&mut fb, sx, sy - 1, 87);
-        plot(&mut fb, sx, sy + 1, 87);
+    for (index, p) in g.pickups.iter().enumerate() {
+        let cx_p = world_fx(g, p.x).round() as i32;
+        let cy_p = world_fy(g, p.y).round() as i32;
+        draw_pickup(&mut fb, w, h, cx_p, cy_p, p.kind, g.time, index as f64 * 1.4);
     }
+
+    for (index, e) in g.enemies.iter().enumerate() {
+        let sx = world_fx(g, e.x).round() as i32;
+        let sy = world_fy(g, e.y).round() as i32;
+        let phase = index as f64 * 1.7;
+        let flash = e.flash > 0.0;
+        match e.kind {
+            0 => draw_slime(&mut fb, w, h, sx, sy, g.time, phase, flash),
+            1 => draw_bat(&mut fb, w, h, sx, sy, g.time, phase, flash),
+            _ => draw_wisp(&mut fb, w, h, sx, sy, g.time, phase, flash),
+        }
+        if e.hp < e.max_hp && e.hp > 0.0 {
+            let ratio = clamp(e.hp / e.max_hp, 0.0, 1.0);
+            let pips = (ratio * 4.0).ceil() as i32;
+            for pip in 0..pips {
+                fill_rect(&mut fb, w, h, sx - 6 + pip * 3, sy - 12, 2, 1, GOLD_BRIGHT);
+            }
+        }
+    }
+
+    draw_hero(&mut fb, w, h, cx.round() as i32, cy.round() as i32, g.time, g.flash > 0.0, true);
+    draw_blades(&mut fb, w, h, g, cx.round() as i32, cy.round() as i32);
+    draw_bolts(&mut fb, w, h, g);
+
     for p in &g.particles {
-        let sx = ((p.x - g.hx) * VIEW_SCALE + cx).round() as i32;
-        let sy = ((p.y - g.hy) * VIEW_SCALE + cy).round() as i32;
-        plot(&mut fb, sx, sy, p.color);
+        let sx = world_fx(g, p.x).round() as i32;
+        let sy = world_fy(g, p.y).round() as i32;
+        let color = particle_color(p.color);
+        let fade = clamp(p.life * 2.5, 0.15, 0.85);
+        blend_ellipse(&mut fb, w, h, sx, sy, 3, 2, color, fade * 0.55);
+        plot(&mut fb, w, h, sx, sy, color.lerp(WHITE, 0.45));
+        if p.life > 0.2 {
+            plot(&mut fb, w, h, sx - 1, sy, color);
+            plot(&mut fb, w, h, sx + 1, sy, color);
+        }
     }
     fb
 }
 
-fn header_text(g: &Game) -> String {
-    let left = " ✦ TERMPIRE · RATTLE DEMO";
-    let wave = 1 + (g.time / 4.0) as u32;
-    let right = format!(
-        "CATCH THE NIGHT · {}s · Wave {} · {} kills · {} pts ",
-        (RUN_SECONDS - g.time).max(0.0).ceil() as u32,
-        wave,
-        g.kills,
-        g.score
-    );
-    let used = left.chars().count() + right.chars().count();
-    let gap = if COLS > used { COLS - used } else { 0 };
-    format!("{}{}{}", left, " ".repeat(gap), right)
+// ── 2×2 quadrant cell packing (best two-color partition per cell) ───────────
+
+fn color_error(a: Rgb, b: Rgb) -> i32 {
+    let dr = a.r as i32 - b.r as i32;
+    let dg = a.g as i32 - b.g as i32;
+    let db = a.b as i32 - b.b as i32;
+    dr * dr + dg * dg + db * db
+}
+
+fn best_partition(pixels: [Rgb; 4]) -> (u8, Rgb, Rgb) {
+    if pixels[0] == pixels[1] && pixels[1] == pixels[2] && pixels[2] == pixels[3] {
+        return (0, pixels[0], pixels[0]);
+    }
+    let mut best_mask = 15u8;
+    let mut best_fg = pixels[0];
+    let mut best_bg = pixels[0];
+    let mut best_error = i32::MAX;
+    for fg_index in 0..4 {
+        for bg_index in 0..4 {
+            let fg = pixels[fg_index];
+            let bg = pixels[bg_index];
+            if fg_index == bg_index || fg == bg {
+                continue;
+            }
+            let mut mask = 0u8;
+            let mut error = 0i32;
+            for index in 0..4 {
+                let fg_error = color_error(pixels[index], fg);
+                let bg_error = color_error(pixels[index], bg);
+                if fg_error <= bg_error {
+                    mask |= 1 << index;
+                    error += fg_error;
+                } else {
+                    error += bg_error;
+                }
+            }
+            if error >= best_error {
+                continue;
+            }
+            best_error = error;
+            if mask == 0 {
+                best_mask = 0;
+                best_fg = bg;
+                best_bg = bg;
+            } else if mask == 15 {
+                best_mask = 0;
+                best_fg = fg;
+                best_bg = fg;
+            } else {
+                best_mask = mask;
+                best_fg = fg;
+                best_bg = bg;
+            }
+        }
+    }
+    (best_mask, best_fg, best_bg)
 }
 
 fn pad_to(text: &str, width: usize) -> String {
@@ -701,38 +1261,153 @@ fn pad_to(text: &str, width: usize) -> String {
     }
 }
 
-fn queue_styled_line(
+fn center_pad(text: &str, width: usize) -> String {
+    let used = text.chars().count();
+    if used >= width {
+        text.to_string()
+    } else {
+        let left = (width - used) / 2;
+        let right = width - used - left;
+        format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
+    }
+}
+
+fn clip_chars(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        text.to_string()
+    } else if width == 0 {
+        String::new()
+    } else {
+        let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn queue_text_at(
     out: &mut Vec<u8>,
-    row: u16,
+    x: u16,
+    y: u16,
     text: &str,
-    fg: Option<Color>,
-    bg: Option<Color>,
+    fg: Option<Rgb>,
+    bg: Option<Rgb>,
     bold: bool,
 ) {
     let mut style = Style::new();
     if let Some(color) = fg {
-        style = style.fg(color);
+        style = style.fg(color.color());
     }
     if let Some(color) = bg {
-        style = style.bg(color);
+        style = style.bg(color.color());
     }
     if bold {
         style = style.bold();
     }
-    queue(out, &Command::MoveTo(0, row));
-    queue(out, &Command::PrintStyled(styled(&pad_to(text, COLS), style)));
+    queue(out, &Command::MoveTo(x, y));
+    queue(out, &Command::PrintStyled(styled(text, style)));
+}
+
+fn queue_text_centered(
+    out: &mut Vec<u8>,
+    x: usize,
+    y: u16,
+    width: usize,
+    text: &str,
+    fg: Rgb,
+    bg: Rgb,
+    bold: bool,
+) {
+    let clipped = clip_chars(text, width);
+    let used = clipped.chars().count();
+    let offset = x + width.saturating_sub(used) / 2;
+    queue_text_at(out, offset as u16, y, &clipped, Some(fg), Some(bg), bold);
+}
+
+fn queue_line(
+    out: &mut Vec<u8>,
+    row: u16,
+    text: &str,
+    fg: Rgb,
+    bg: Rgb,
+    bold: bool,
+) {
+    queue_text_at(out, 0, row, &pad_to(text, COLS), Some(fg), Some(bg), bold);
+}
+
+fn queue_fill_cells(out: &mut Vec<u8>, x: u16, y: u16, w: u16, h: u16, bg: Rgb) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let spaces = " ".repeat(w as usize);
+    queue(out, &Command::SetBackgroundColor(bg.color()));
+    for row in 0..h {
+        queue(out, &Command::MoveTo(x, y + row));
+        queue(out, &Command::Print(spaces.clone()));
+    }
+    queue(out, &Command::ResetColor);
+}
+
+fn queue_box_border(out: &mut Vec<u8>, x: u16, y: u16, w: u16, h: u16, edge: Rgb, bg: Rgb) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let mut top = String::from("╭");
+    for _ in 0..(w - 2) {
+        top.push('─');
+    }
+    top.push('╮');
+    let mut bottom = String::from("╰");
+    for _ in 0..(w - 2) {
+        bottom.push('─');
+    }
+    bottom.push('╯');
+    queue_text_at(out, x, y, &top, Some(edge), Some(bg), false);
+    queue_text_at(out, x, y + h - 1, &bottom, Some(edge), Some(bg), false);
+    for row in 1..(h - 1) {
+        queue_text_at(out, x, y + row, "│", Some(edge), Some(bg), false);
+        queue_text_at(out, x + w - 1, y + row, "│", Some(edge), Some(bg), false);
+    }
+}
+
+fn queue_header(out: &mut Vec<u8>, g: &Game) {
+    let biome = biome_name(biome_at(g.seed, g.hx, g.hy));
+    let left = format!(" ✦ TERMPIRE · DELVE · {}", biome);
+    let wave = 1 + (g.time / 4.0) as u32;
+    let right = format!(
+        "CATCH THE NIGHT · {}s · Wave {} · {} kills · {} pts ",
+        (RUN_SECONDS - g.time).max(0.0).ceil() as u32,
+        wave,
+        g.kills,
+        g.score
+    );
+    let used = left.chars().count() + right.chars().count();
+    let gap = if COLS > used { COLS - used } else { 0 };
+    queue(out, &Command::MoveTo(0, 0));
+    queue(
+        out,
+        &Command::SetColors(Colors {
+            foreground: Some(GOLD.color()),
+            background: Some(BAR_BG.color()),
+        }),
+    );
+    queue(out, &Command::SetAttribute(Attribute::Bold));
+    queue(out, &Command::Print(left));
+    queue(out, &Command::SetAttribute(Attribute::NormalIntensity));
+    queue(out, &Command::SetForegroundColor(INK.color()));
+    queue(out, &Command::Print(" ".repeat(gap)));
+    queue(out, &Command::Print(right));
+    queue(out, &Command::ResetColor);
 }
 
 fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
     let hp_ratio = clamp(g.hp / g.max_hp, 0.0, 1.0);
     let filled = (hp_ratio * 10.0).round() as usize;
-    let hp_bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
     let hp_color = if hp_ratio > 0.5 {
-        Color::AnsiValue(77)
+        MINT
     } else if hp_ratio > 0.25 {
-        Color::AnsiValue(220)
+        GOLD
     } else {
-        Color::AnsiValue(203)
+        CORAL
     };
     let right_plain = if paused {
         " PAUSED · P resume · Esc flee ".to_string()
@@ -749,42 +1424,74 @@ fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
         0
     };
     queue(out, &Command::MoveTo(0, (TOTAL_ROWS - 1) as u16));
-    queue(out, &Command::SetBackgroundColor(Color::AnsiValue(236)));
-    queue(out, &Command::SetForegroundColor(Color::AnsiValue(250)));
+    queue(out, &Command::SetBackgroundColor(BAR_BG_ALT.color()));
+    queue(out, &Command::SetForegroundColor(INK.color()));
     queue(out, &Command::Print(" HP ".to_string()));
-    queue(out, &Command::SetForegroundColor(hp_color));
-    queue(out, &Command::Print(hp_bar));
-    queue(out, &Command::SetForegroundColor(Color::AnsiValue(250)));
+    queue(out, &Command::SetForegroundColor(hp_color.color()));
+    queue(out, &Command::Print("█".repeat(filled)));
+    queue(out, &Command::SetForegroundColor(DIM.color()));
+    queue(out, &Command::Print("░".repeat(10 - filled)));
+    queue(out, &Command::SetForegroundColor(INK.color()));
     queue(out, &Command::Print(format!(" {}/{} ", g.hp.ceil() as u32, g.max_hp as u32)));
     queue(out, &Command::Print(" ".repeat(gap)));
     queue(out, &Command::Print(right_plain));
     queue(out, &Command::ResetColor);
 }
 
-fn queue_scene(out: &mut Vec<u8>, fb: &[u8], cell: &Command) {
-    for row in 0..SCENE_ROWS {
-        queue(out, &Command::MoveTo(0, (row + 1) as u16));
-        let mut prev_fg: i32 = -1;
-        let mut prev_bg: i32 = -1;
-        for x in 0..COLS {
-            let top = fb[(row * 2) * PIX_W + x] as i32;
-            let bottom = fb[(row * 2 + 1) * PIX_W + x] as i32;
-            if top != prev_fg || bottom != prev_bg {
-                let fg = if top != prev_fg {
-                    Some(Color::AnsiValue(top as u8))
-                } else {
-                    None
-                };
-                let bg = if bottom != prev_bg {
-                    Some(Color::AnsiValue(bottom as u8))
-                } else {
-                    None
-                };
-                queue(out, &Command::SetColors(Colors { foreground: fg, background: bg }));
-                prev_fg = top;
-                prev_bg = bottom;
+/// Encode a framebuffer region of cells using 2×2 quadrant glyphs with truecolor.
+fn queue_quadrant_region(
+    out: &mut Vec<u8>,
+    fb: &[Rgb],
+    fb_w: usize,
+    cell_x: u16,
+    cell_y: u16,
+    cells_w: usize,
+    cells_h: usize,
+) {
+    let mut cur_fg: Option<Rgb> = None;
+    let mut cur_bg: Option<Rgb> = None;
+    for cy in 0..cells_h {
+        queue(out, &Command::MoveTo(cell_x, cell_y + cy as u16));
+        for cx in 0..cells_w {
+            let x = cx * 2;
+            let y = cy * 2;
+            let pixels = [
+                fb[y * fb_w + x],
+                fb[y * fb_w + x + 1],
+                fb[(y + 1) * fb_w + x],
+                fb[(y + 1) * fb_w + x + 1],
+            ];
+            let (mask, fg, bg) = best_partition(pixels);
+            if fg == bg {
+                if cur_bg != Some(bg) {
+                    queue(out, &Command::SetBackgroundColor(bg.color()));
+                    cur_bg = Some(bg);
+                }
+                queue(out, &Command::PrintChar(' '));
+            } else {
+                if cur_fg != Some(fg) || cur_bg != Some(bg) {
+                    let foreground = if cur_fg != Some(fg) {
+                        Some(fg.color())
+                    } else {
+                        None
+                    };
+                    let background = if cur_bg != Some(bg) {
+                        Some(bg.color())
+                    } else {
+                        None
+                    };
+                    queue(
+                        out,
+                        &Command::SetColors(Colors {
+                            foreground,
+                            background,
+                        }),
+                    );
+                    cur_fg = Some(fg);
+                    cur_bg = Some(bg);
+                }
+                queue(out, &Command::PrintChar(GLYPHS[mask as usize]));
             }
-            queue(out, cell);
         }
     }
 }
@@ -792,8 +1499,7 @@ fn queue_scene(out: &mut Vec<u8>, fb: &[u8], cell: &Command) {
 fn queue_frame(
     out: &mut Vec<u8>,
     g: &Game,
-    fb: &[u8],
-    cell: &Command,
+    fb: &[Rgb],
     paused: bool,
     clear_first: bool,
 ) {
@@ -802,34 +1508,11 @@ fn queue_frame(
     if clear_first {
         queue(out, &Command::Clear(ClearType::All));
     }
-    queue(out, &Command::MoveTo(0, 0));
-    queue(
-        out,
-        &Command::PrintStyled(styled(
-            &header_text(g),
-            Style::new()
-                .fg(Color::AnsiValue(230))
-                .bg(Color::AnsiValue(54))
-                .bold(),
-        )),
-    );
-    queue_scene(out, fb, cell);
+    queue_header(out, g);
+    queue_quadrant_region(out, fb, FB_W, 0, 1, COLS, SCENE_ROWS);
     queue_footer(out, g, paused);
     queue(out, &Command::EndSynchronizedUpdate);
 }
-
-fn center_pad(text: &str, width: usize) -> String {
-    let used = text.chars().count();
-    if used >= width {
-        text.to_string()
-    } else {
-        let left = (width - used) / 2;
-        let right = width - used - left;
-        format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
-    }
-}
-
-// ── Interaction modes, like Rust Termpire's App ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -946,121 +1629,274 @@ impl App {
     }
 }
 
-fn queue_camp(out: &mut Vec<u8>, app: &App) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
+// ── Pixel-art backdrops for Camp, banners and Result ────────────────────────
+
+fn sky_color(t: f64) -> Rgb {
+    let stops = [
+        Rgb::hex(0x050412),
+        Rgb::hex(0x0C0928),
+        Rgb::hex(0x191243),
+        Rgb::hex(0x2E1C61),
+        Rgb::hex(0x552F86),
+    ];
+    let scaled = clamp(t, 0.0, 1.0) * 4.0;
+    let idx = scaled.floor() as usize;
+    if idx >= 4 {
+        return stops[4];
+    }
+    stops[idx].lerp(stops[idx + 1], scaled - idx as f64)
+}
+
+fn render_banner() -> Vec<Rgb> {
+    let w = 200i32;
+    let h = 8i32;
+    let mut fb = vec![Rgb::default(); (w * h) as usize];
+    for y in 0..h {
+        let t = (y as f64 + 1.0) / (h as f64 + 2.0);
+        let base = sky_color(t);
+        for x in 0..w {
+            let edge = 1.0 - ((x as f64 - w as f64 * 0.5) / (w as f64 * 0.62)).abs();
+            let color = base.lerp(Rgb::hex(0x552F86), clamp(edge, 0.0, 1.0) * 0.16);
+            fb[(y * w + x) as usize] = color;
+        }
+    }
+    for i in 0..28 {
+        let hsh = hash2(i * 7 + 3, 19);
+        let x = (hsh % w as u64) as i32;
+        let y = ((hsh >> 16) % 5) as i32;
+        let twinkle = ((i as f64) * 1.37).sin() * 0.5 + 0.5;
+        let c = if i % 6 == 0 { PINK } else if i % 3 == 0 { GOLD_BRIGHT } else { WHITE };
+        blend_px(&mut fb, w, h, x, y, c, 0.4 + 0.5 * twinkle);
+    }
+    // Crescent moon.
+    blend_ellipse(&mut fb, w, h, 172, 2, 8, 3, GOLD_BRIGHT, 0.16);
+    fill_ellipse(&mut fb, w, h, 172, 2, 4, 2, CREAM);
+    fill_ellipse(&mut fb, w, h, 174, 1, 3, 2, sky_color(0.25));
+    // Smooth rolling hills.
+    for x in 0..w {
+        let fx = x as f64;
+        let far = (4.2 + (fx * 0.085).sin() * 1.1 + (fx * 0.21).cos() * 0.45).round() as i32;
+        for y in far.max(0)..h {
+            fb[(y * w + x) as usize] = Rgb::hex(0x1B133D);
+        }
+        let near = (5.6 + (fx * 0.07 + 1.3).sin() * 0.9).round() as i32;
+        for y in near.max(0)..h {
+            fb[(y * w + x) as usize] = Rgb::hex(0x120D2D);
+        }
+    }
+    // Tiny campfire glow in the valley.
+    blend_ellipse(&mut fb, w, h, 100, 6, 16, 3, FIRE_GLOW, 0.22);
+    plot(&mut fb, w, h, 100, 6, GOLD_BRIGHT);
+    plot(&mut fb, w, h, 99, 6, ORANGE);
+    plot(&mut fb, w, h, 101, 6, ORANGE);
+    // Pine silhouettes.
+    for tree in [(18, 3), (27, 4), (150, 3), (164, 4), (180, 3)] {
+        fill_ellipse(&mut fb, w, h, tree.0, tree.1, 3, 4, Rgb::hex(0x0B0820));
+        fill_rect(&mut fb, w, h, tree.0 - 1, tree.1 + 2, 2, 5, Rgb::hex(0x0B0820));
+    }
+    fb
+}
+
+fn render_camp_scene() -> Vec<Rgb> {
+    let w = 60i32;
+    let h = 22i32;
+    let mut fb = vec![Rgb::default(); (w * h) as usize];
+    for y in 0..h {
+        let t = (y as f64) / (h as f64 - 1.0);
+        let sky_t = clamp(t * 1.55, 0.0, 1.0);
+        for x in 0..w {
+            let mut color = sky_color(sky_t);
+            let glow = 1.0
+                - (((x as f64 - 14.0) / 24.0).powi(2) + ((y as f64 - 17.0) / 11.0).powi(2))
+                    .sqrt();
+            if glow > 0.0 {
+                color = color.lerp(FIRE_GLOW, glow * 0.22);
+            }
+            fb[(y * w + x) as usize] = color;
+        }
+    }
+    for i in 0..16 {
+        let hsh = hash2(i * 5 + 1, 77);
+        let x = (hsh % w as u64) as i32;
+        let y = 1 + ((hsh >> 12) % 10) as i32;
+        let c = if i % 4 == 0 { PINK } else { WHITE };
+        blend_px(&mut fb, w, h, x, y, c, 0.85);
+    }
+    // Moon.
+    blend_ellipse(&mut fb, w, h, 47, 4, 9, 4, GOLD_BRIGHT, 0.16);
+    fill_ellipse(&mut fb, w, h, 47, 4, 4, 3, CREAM);
+    fill_ellipse(&mut fb, w, h, 49, 3, 3, 2, sky_color(0.4));
+    // Smooth hills and ground.
+    for x in 0..w {
+        let fx = x as f64;
+        let far = (11.5 + (fx * 0.12).sin() * 1.3 + (fx * 0.27).cos() * 0.55).round() as i32;
+        for y in far.max(0)..h {
+            let gt = clamp((y as f64 - far as f64) / 10.0, 0.0, 1.0);
+            fb[(y * w + x) as usize] = Rgb::hex(0x243A56).lerp(Rgb::hex(0x0D1328), gt);
+        }
+        let near = (15.0 + (fx * 0.09 + 2.1).sin() * 1.0).round() as i32;
+        for y in near.max(0)..h {
+            let gt = clamp((y as f64 - near as f64) / 7.0, 0.0, 1.0);
+            fb[(y * w + x) as usize] = Rgb::hex(0x18263E).lerp(Rgb::hex(0x0A0E20), gt);
+        }
+    }
+    // Pine trees.
+    for tree in [(7, 10), (24, 11), (53, 10)] {
+        fill_ellipse(&mut fb, w, h, tree.0, tree.1, 4, 6, Rgb::hex(0x0B1428));
+        fill_rect(&mut fb, w, h, tree.0 - 1, tree.1 + 3, 2, 6, Rgb::hex(0x0B1428));
+    }
+    // Tent.
+    fill_diamond(&mut fb, w, h, 51, 16, 9, 5, Rgb::hex(0x2B1E4A));
+    fill_diamond(&mut fb, w, h, 51, 16, 7, 4, Rgb::hex(0x3D2A66));
+    fill_diamond(&mut fb, w, h, 51, 17, 3, 2, Rgb::hex(0x1B1230));
+    // Campfire logs and flame.
+    blend_ellipse(&mut fb, w, h, 14, 19, 10, 3, FIRE_GLOW, 0.4);
+    fill_rect(&mut fb, w, h, 9, 19, 10, 2, Rgb::hex(0x4A2B1E));
+    fill_rect(&mut fb, w, h, 11, 18, 6, 1, Rgb::hex(0x6B3A22));
+    fill_ellipse(&mut fb, w, h, 14, 16, 4, 3, ORANGE);
+    fill_ellipse(&mut fb, w, h, 14, 15, 3, 2, GOLD);
+    fill_ellipse(&mut fb, w, h, 14, 15, 1, 1, CREAM);
+    plot(&mut fb, w, h, 13, 12, GOLD_BRIGHT);
+    plot(&mut fb, w, h, 16, 11, PINK);
+    // Hero by the fire.
+    draw_hero(&mut fb, w, h, 37, 13, 1.2, false, false);
+    // A few ground flowers.
+    for (fx, fy, c) in [(8, 18, PINK), (23, 20, GOLD_BRIGHT), (29, 19, MINT)] {
+        plot(&mut fb, w, h, fx, fy, c);
+        plot(&mut fb, w, h, fx + 2, fy, c);
+        plot(&mut fb, w, h, fx + 1, fy + 1, MINT);
+    }
+    fb
+}
+
+fn render_result_background(win: bool) -> Vec<Rgb> {
+    let w = 200i32;
+    let h = 48i32;
+    let mut fb = vec![PAPER; (w * h) as usize];
+    let accent = if win { PINK } else { CORAL };
+    let accent2 = if win { GOLD } else { LAVENDER };
+    // Soft warm paper vignette.
+    for y in 0..h {
+        let ty = (y as f64) / (h as f64 - 1.0);
+        let base = PAPER_WARM.lerp(PAPER, clamp(ty * 1.4 - 0.2, 0.0, 1.0));
+        for x in 0..w {
+            let dx = ((x as f64) - w as f64 * 0.5) / (w as f64 * 0.6);
+            let dy = ((y as f64) - h as f64 * 0.5) / (h as f64 * 0.65);
+            let d = (dx * dx + dy * dy).sqrt();
+            let color = base.lerp(PAPER, clamp(1.0 - d, 0.0, 1.0) * 0.45);
+            fb[(y * w + x) as usize] = color;
+        }
+    }
+    // Top and bottom celebration bands with confetti blocks.
+    for band in 0..2 {
+        let y0 = if band == 0 { 0 } else { h - 4 };
+        for y in y0..y0 + 4 {
+            for x in 0..w {
+                let mut color = if band == 0 { Rgb::hex(0x2E1C61) } else { Rgb::hex(0x24154E) };
+                let stripe = ((x / 2) + band * 3) % 7;
+                if stripe == 0 {
+                    color = accent;
+                } else if stripe == 2 {
+                    color = accent2;
+                } else if stripe == 4 {
+                    color = Rgb::hex(0x552F86);
+                }
+                fb[(y * w + x) as usize] = color;
+            }
+        }
+    }
+    // Side borders and confetti.
+    for y in 4..h - 4 {
+        for x in 0..2 {
+            let c = if (y / 3) % 2 == 0 { accent } else { accent2 };
+            fb[(y * w + x) as usize] = c;
+            fb[(y * w + (w - 1 - x)) as usize] = c;
+        }
+    }
+    // Sparkles / confetti in the paper field corners.
+    let sparkles = [(10, 8), (17, 38), (182, 9), (188, 37), (25, 11), (172, 10), (30, 36), (168, 37), (8, 24), (190, 27)];
+    for (i, (sx, sy)) in sparkles.iter().enumerate() {
+        let c = if i % 2 == 0 { accent } else { accent2 };
+        blend_ellipse(&mut fb, w, h, *sx, *sy, 4, 2, c, 0.55);
+        fill_rect(&mut fb, w, h, *sx, *sy - 1, 1, 3, CREAM);
+        fill_rect(&mut fb, w, h, *sx - 1, *sy, 3, 1, CREAM);
+        plot(&mut fb, w, h, *sx, *sy, WHITE);
+    }
+    fb
+}
+
+// ── Screen renderers (truecolor quadrant cells) ─────────────────────────────
+
+fn queue_banner(out: &mut Vec<u8>) {
+    let banner = render_banner();
+    queue_quadrant_region(out, &banner, 200, 0, 0, COLS, 4);
+}
+
+fn queue_camp_content(out: &mut Vec<u8>, app: &App) {
     queue(out, &Command::Clear(ClearType::All));
-    queue_styled_line(
+    for row in 4..TOTAL_ROWS {
+        queue_line(out, row as u16, "", INK, BG, false);
+    }
+    queue_banner(out);
+    queue_text_centered(out, 0, 5, COLS, "✦ NIGHTFALL CAMP ✦", GOLD_BRIGHT, BG, true);
+
+    // Left pixel-art camp scene panel.
+    let scene = render_camp_scene();
+    queue_quadrant_region(out, &scene, 60, 3, 8, 30, 11);
+    queue_box_border(out, 2, 7, 32, 13, BORDER, BG);
+
+    // Right controls panel.
+    queue_fill_cells(out, 37, 8, 60, 11, SURFACE);
+    queue_box_border(out, 36, 7, 62, 13, BORDER, BG);
+    queue_text_at(out, 38, 8, "CONTROLS", Some(GOLD), Some(SURFACE), true);
+    let controls = [
+        ("Enter / B       Start a Delve run", INK, false),
+        ("WASD / Arrows   Move (held keys, diagonals)", INK, false),
+        ("Mouse           Click / drag to walk", INK, false),
+        ("P               Pause / resume", INK, false),
+        ("Esc             Flee / leave results", INK, false),
+        ("H / ?           Help", INK, false),
+        ("Q / Ctrl-C      Quit (confirm)", INK, false),
+    ];
+    for (index, (line, color, bold)) in controls.iter().enumerate() {
+        queue_text_at(out, 38, 9 + index as u16, line, Some(*color), Some(SURFACE), *bold);
+    }
+    queue_text_at(
+        out,
+        38,
+        17,
+        &format!(" Runs {}  ·  Cleared {}  ·  Weapons auto-fire", app.runs, app.victories),
+        Some(GOLD_BRIGHT),
+        Some(SURFACE),
+        false,
+    );
+    let message = clip_chars(&format!(" {}", app.message), 58);
+    queue_text_at(out, 38, 18, &message, Some(MUTED), Some(SURFACE), false);
+
+    queue_text_centered(
         out,
         0,
-        " ✦ TERMPIRE · NIGHTFALL CAMP ",
-        Some(Color::AnsiValue(230)),
-        Some(Color::AnsiValue(54)),
-        true,
-    );
-    queue_styled_line(
-        out,
-        2,
-        &center_pad("✦ NIGHTFALL CAMP ✦", COLS),
-        Some(Color::AnsiValue(220)),
-        None,
-        true,
-    );
-    queue_styled_line(
-        out,
-        4,
-        &center_pad(
-            "The swarm gathers beyond the firelight. Survive a 15-second Delve.",
-            COLS,
-        ),
-        Some(Color::AnsiValue(250)),
-        None,
+        21,
+        COLS,
+        "The swarm gathers beyond the firelight. Survive a 15-second Delve.",
+        MUTED,
+        BG,
         false,
     );
-    queue_styled_line(out, 6, " CONTROLS", Some(Color::AnsiValue(220)), None, true);
-    queue_styled_line(
-        out,
-        7,
-        "   Enter / B       Start a Delve run",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        8,
-        "   WASD / Arrows   Move in a Delve (hold for continuous steering)",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        9,
-        "   Mouse           Click or drag to walk in a Delve",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        10,
-        "   P               Pause / resume a Delve",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        11,
-        "   Esc             Flee a Delve  ·  leave results",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        12,
-        "   H / ?           Help",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        13,
-        "   Q / Ctrl-C      Quit (with confirmation)",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        15,
-        &format!(
-            " Runs {}   ·   Delves cleared {}   ·   Weapons auto-fire",
-            app.runs, app.victories
-        ),
-        Some(Color::AnsiValue(228)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        17,
-        &format!(" {}", app.message),
-        Some(Color::AnsiValue(228)),
-        None,
-        false,
-    );
-    queue_styled_line(
+    queue_line(
         out,
         23,
         " Enter / B  start Delve   ·   H / ?  help   ·   Q / Ctrl-C  quit ",
-        Some(Color::AnsiValue(250)),
-        Some(Color::AnsiValue(54)),
+        INK,
+        BAR_BG_ALT,
         false,
     );
+}
+
+fn queue_camp(out: &mut Vec<u8>, app: &App) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue_camp_content(out, app);
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
@@ -1068,150 +1904,71 @@ fn queue_help(out: &mut Vec<u8>) {
     out.clear();
     queue(out, &Command::BeginSynchronizedUpdate);
     queue(out, &Command::Clear(ClearType::All));
-    queue_styled_line(
-        out,
-        0,
-        " ✦ TERMPIRE · HELP ",
-        Some(Color::AnsiValue(230)),
-        Some(Color::AnsiValue(54)),
-        true,
-    );
-    queue_styled_line(out, 2, " CONTROLS", Some(Color::AnsiValue(220)), None, true);
-    queue_styled_line(
-        out,
-        4,
-        "   Enter / B       Start a Delve run",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        5,
-        "   WASD / Arrows   Move in a Delve",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        6,
-        "   Mouse           Click / drag to walk in a Delve",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        7,
-        "   P               Pause / resume a Delve",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        8,
-        "   Esc             Flee a Delve  ·  leave results",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        9,
-        "   H / ?           Toggle this help",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
+    for row in 4..TOTAL_ROWS {
+        queue_line(out, row as u16, "", INK, BG, false);
+    }
+    queue_banner(out);
+    queue_text_centered(out, 0, 5, COLS, "✦ TERMPIRE · HELP ✦", GOLD_BRIGHT, BG, true);
+    queue_fill_cells(out, 9, 8, 82, 11, SURFACE);
+    queue_box_border(out, 8, 7, 84, 13, BORDER, BG);
+    queue_text_at(out, 10, 8, "CONTROLS", Some(GOLD), Some(SURFACE), true);
+    let lines = [
+        "  Enter / B       Start a Delve run",
+        "  WASD / Arrows   Move in a Delve (held keys, diagonals)",
+        "  Mouse           Click / drag to walk in a Delve",
+        "  P               Pause / resume a Delve",
+        "  Esc             Flee a Delve  ·  leave results",
+        "  H / ?           Toggle this help",
+        "  Q / Ctrl-C      Quit (with confirmation)",
+        "",
+        "THE DELVE",
+        "  Survive 15 seconds while blades and homing bolts auto-attack.",
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        let bold = *line == "THE DELVE";
+        let color = if bold { GOLD } else { INK };
+        queue_text_at(out, 10, 9 + index as u16, line, Some(color), Some(SURFACE), bold);
+    }
+    queue_text_at(
         out,
         10,
-        "   Q / Ctrl-C      Quit (with confirmation)",
-        Some(Color::AnsiValue(250)),
-        None,
+        19,
+        "  Gems score, hearts heal. Keyboard movement overrides click/drag.",
+        Some(MUTED),
+        Some(SURFACE),
         false,
     );
-    queue_styled_line(out, 13, " THE DELVE", Some(Color::AnsiValue(220)), None, true);
-    queue_styled_line(
-        out,
-        15,
-        "   Survive 15 seconds while orbiting blades and homing bolts auto-attack.",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        16,
-        "   Kills drop gems for score and hearts for health. Clear the Delve for loot.",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        17,
-        "   Keyboard movement overrides click-to-move immediately.",
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        23,
-        " H / Esc / Enter  back   ·   Q  quit ",
-        Some(Color::AnsiValue(250)),
-        Some(Color::AnsiValue(54)),
-        false,
-    );
+    queue_line(out, 23, " H / Esc / Enter  back   ·   Q  quit ", INK, BAR_BG_ALT, false);
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
-fn queue_confirm_quit(out: &mut Vec<u8>) {
+fn queue_confirm_quit(out: &mut Vec<u8>, app: &App) {
     out.clear();
     queue(out, &Command::BeginSynchronizedUpdate);
-    queue(out, &Command::Clear(ClearType::All));
-    queue_styled_line(
-        out,
-        0,
-        " ✦ TERMPIRE · QUIT ",
-        Some(Color::AnsiValue(230)),
-        Some(Color::AnsiValue(54)),
-        true,
-    );
-    queue_styled_line(
-        out,
-        9,
-        &center_pad("Quit Termpire-Rattle?", COLS),
-        Some(Color::AnsiValue(203)),
-        None,
-        true,
-    );
-    queue_styled_line(
-        out,
-        11,
-        &center_pad("The current Delve will be abandoned.", COLS),
-        Some(Color::AnsiValue(250)),
-        None,
-        false,
-    );
-    queue_styled_line(
-        out,
-        13,
-        &center_pad("Y / Enter  quit        N / Esc  keep playing", COLS),
-        Some(Color::AnsiValue(228)),
-        None,
-        false,
-    );
-    queue_styled_line(
+    queue_camp_content(out, app);
+    // Centered paper dialog over the camp.
+    queue_fill_cells(out, 23, 9, 54, 7, PAPER);
+    queue_box_border(out, 22, 8, 56, 9, EDGE_PINK, PAPER);
+    queue_text_centered(out, 23, 10, 54, "Quit Termpire-Rattle?", PINK_DARK, PAPER, true);
+    queue_text_centered(
         out,
         23,
-        " Y / Enter  quit   ·   N / Esc  back ",
-        Some(Color::AnsiValue(250)),
-        Some(Color::AnsiValue(54)),
+        12,
+        54,
+        "The current Delve will be abandoned.",
+        PAPER_INK,
+        PAPER,
         false,
+    );
+    queue_text_centered(
+        out,
+        23,
+        14,
+        54,
+        "Y / Enter  quit      N / Esc  keep playing",
+        PAPER_INK,
+        PAPER,
+        true,
     );
     queue(out, &Command::EndSynchronizedUpdate);
 }
@@ -1221,9 +1978,9 @@ fn queue_too_small(out: &mut Vec<u8>, cols: u16, rows: u16) {
     queue(out, &Command::BeginSynchronizedUpdate);
     queue(out, &Command::Clear(ClearType::All));
     let lines = [
-        ("Terminal too small", 228, true),
-        ("Need at least 100 × 24 cells.", 250, false),
-        ("Resize the terminal to continue.", 250, false),
+        ("Terminal too small", GOLD_BRIGHT, true),
+        ("Need at least 100 × 24 cells.", INK, false),
+        ("Resize the terminal to continue.", MUTED, false),
     ];
     let total_rows = rows as usize;
     let total_cols = cols as usize;
@@ -1234,85 +1991,62 @@ fn queue_too_small(out: &mut Vec<u8>, cols: u16, rows: u16) {
             let (text, color, bold) = lines[index];
             let used = text.chars().count();
             let col = total_cols.saturating_sub(used) / 2;
-            let mut style = Style::new().fg(Color::AnsiValue(color));
-            if bold {
-                style = style.bold();
-            }
-            queue(out, &Command::MoveTo(col as u16, row as u16));
-            queue(out, &Command::PrintStyled(styled(text, style)));
+            queue_text_at(out, col as u16, row as u16, text, Some(color), None, bold);
         }
     }
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
 fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
+    let background = render_result_background(g.won);
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue_quadrant_region(out, &background, 200, 0, 0, COLS, TOTAL_ROWS);
+    // Inner paper panel.
+    queue_fill_cells(out, 9, 5, 82, 16, PAPER);
+    queue_box_border(out, 8, 4, 84, 18, EDGE_PINK, PAPER);
+    let accent = if g.won { PINK_DARK } else { CORAL };
     let title = if g.won {
         "✦ DELVE CLEARED ✦"
     } else {
         "✧ THE NIGHT WINS ✧"
     };
     let subtitle = if g.won {
-        "Loot revealed: Dreaming Bow (Epic) · Eternal Chime (Legendary)"
+        "The night is yours — the swarm fades into the dark."
     } else {
-        "The swarm closed in. Return to camp and try again."
+        "The swarm closed in. Rest by the fire and try again."
     };
-    let inner = COLS - 2;
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue(out, &Command::Clear(ClearType::All));
-    queue(out, &Command::MoveTo(0, 0));
-    for row in 1..=TOTAL_ROWS {
-        queue(out, &Command::MoveTo(0, (row - 1) as u16));
-        if row >= 5 && row <= 19 {
-            queue(
-                out,
-                &Command::SetColors(Colors {
-                    foreground: Some(Color::AnsiValue(54)),
-                    background: Some(Color::AnsiValue(224)),
-                }),
-            );
-            let line = if row == 9 {
-                center_pad(title, inner)
-            } else if row == 12 {
-                center_pad(subtitle, inner)
-            } else if row == 15 {
-                let line = format!(
-                    "{} kills  ·  {} points  ·  {:.1}s survived",
-                    g.kills,
-                    g.score,
-                    g.time.min(RUN_SECONDS)
-                );
-                center_pad(&line, inner)
-            } else if row == 17 {
-                let line = "Termpire-Rattle · pure Rattle survivor demo";
-                center_pad(line, inner)
-            } else {
-                " ".repeat(inner)
-            };
-            queue(out, &Command::Print(format!(" {} ", line)));
-        } else {
-            queue(
-                out,
-                &Command::SetColors(Colors {
-                    foreground: Some(Color::AnsiValue(230)),
-                    background: Some(Color::AnsiValue(54)),
-                }),
-            );
-            let line = if row == 1 {
-                center_pad("✦ TERMPIRE · RATTLE DEMO ✦", COLS)
-            } else if row == TOTAL_ROWS {
-                center_pad("Enter / Esc / Space  return to camp", COLS)
-            } else {
-                " ".repeat(COLS)
-            };
-            queue(out, &Command::Print(line));
-        }
-        queue(out, &Command::ResetColor);
-    }
+    let loot_line = if g.won {
+        "Loot revealed: Dreaming Bow (Epic)  ·  Eternal Chime (Legendary)"
+    } else {
+        "The fire still burns. Return to camp and roll again."
+    };
+    queue_text_centered(out, 9, 9, 82, title, accent, PAPER, true);
+    queue_text_centered(out, 9, 12, 82, subtitle, PAPER_INK, PAPER, false);
+    let stats = format!(
+        "{} kills  ·  {} points  ·  {:.1}s survived",
+        g.kills,
+        g.score,
+        g.time.min(RUN_SECONDS)
+    );
+    queue_text_centered(out, 9, 15, 82, &stats, PAPER_INK, PAPER, true);
+    queue_text_centered(out, 9, 17, 82, loot_line, GOLD_DARK, PAPER, false);
+    queue_text_centered(
+        out,
+        9,
+        19,
+        82,
+        "Termpire-Rattle · HD 2×2 truecolor · pure Rattle",
+        DIM,
+        PAPER,
+        false,
+    );
+    queue_fill_cells(out, 0, 23, COLS as u16, 1, BAR_BG_ALT);
+    queue_text_centered(out, 0, 23, COLS, "Enter / Esc / Space  return to camp", INK, BAR_BG_ALT, false);
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
-fn render_app(out: &mut Vec<u8>, app: &mut App, cell: &Command, cols: u16, rows: u16) -> io::Result<()> {
+fn render_app(out: &mut Vec<u8>, app: &mut App, cols: u16, rows: u16) -> io::Result<()> {
     let too_small = cols < COLS as u16 || rows < TOTAL_ROWS as u16;
     if too_small {
         queue_too_small(out, cols, rows);
@@ -1320,11 +2054,11 @@ fn render_app(out: &mut Vec<u8>, app: &mut App, cell: &Command, cols: u16, rows:
         match app.mode {
             Mode::Camp => queue_camp(out, app),
             Mode::Help => queue_help(out),
-            Mode::ConfirmQuit => queue_confirm_quit(out),
+            Mode::ConfirmQuit => queue_confirm_quit(out, app),
             Mode::Battle => {
                 let fb = render_world(&app.game);
                 let clear_first = app.force_clear;
-                queue_frame(out, &app.game, &fb, cell, app.paused, clear_first);
+                queue_frame(out, &app.game, &fb, app.paused, clear_first);
             }
             Mode::Result => queue_end_card(out, &app.game),
         }
@@ -1351,11 +2085,11 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         return;
     }
     let scene_row = row - 1;
-    let cx = PIX_W as f64 * 0.5;
-    let cy = PIX_H as f64 * 0.5;
-    let pixel_x = col as f64;
+    let cx = FB_W as f64 * 0.5;
+    let cy = FB_H as f64 * 0.5;
+    let pixel_x = col as f64 * 2.0 + 1.0;
     let pixel_y = (scene_row * 2 + 1) as f64;
-    let world_x = app.game.hx + (pixel_x - cx) / VIEW_SCALE;
+    let world_x = app.game.hx + (pixel_x - cx) / VIEW_SCALE_X;
     let world_y = app.game.hy + (pixel_y - cy) / VIEW_SCALE;
     app.game.set_move_target(world_x, world_y);
     app.input.clear();
@@ -1474,11 +2208,11 @@ fn wait_until(reader: &mut EventReader, app: &mut App, deadline: Instant) -> io:
 fn run_app(reader: &mut EventReader) -> io::Result<()> {
     let mut app = App::new();
     let frame_delay = Duration::from_millis(1000 / FPS as u64);
-    let cell = Command::Print("▀".to_string());
-    let mut screen: Vec<u8> = Vec::with_capacity(32 * 1024);
+    let mut screen: Vec<u8> = Vec::with_capacity(128 * 1024);
     let mut last_size = (0u16, 0u16);
 
     while !app.quit {
+        let frame_start = Instant::now();
         let (cols, rows) = terminal_size().unwrap_or((COLS as u16, TOTAL_ROWS as u16));
         if (cols, rows) != last_size {
             last_size = (cols, rows);
@@ -1496,15 +2230,15 @@ fn run_app(reader: &mut EventReader) -> io::Result<()> {
                 }
             }
             if app.mode == Mode::Battle {
-                render_app(&mut screen, &mut app, &cell, cols, rows)?;
-                let deadline = Instant::now() + frame_delay;
+                render_app(&mut screen, &mut app, cols, rows)?;
+                let deadline = frame_start + frame_delay;
                 wait_until(reader, &mut app, deadline)?;
                 continue;
             }
         }
 
         if app.dirty || app.mode == Mode::Battle || too_small {
-            render_app(&mut screen, &mut app, &cell, cols, rows)?;
+            render_app(&mut screen, &mut app, cols, rows)?;
         }
         if !app.quit && reader.poll(Some(Duration::from_millis(100)))? {
             pump_events(reader, &mut app)?;

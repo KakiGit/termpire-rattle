@@ -6,9 +6,9 @@
   <img src="assets/termpire-rattle.gif" alt="termpire-rattle demo recording: a golden hero kites slimes and bats while orbiting blades and auto-fired bolts clear the swarm, ending on a pink DELVE CLEARED loot card." width="1000">
 </p>
 
-A pure-Rattle program that opens in Nightfall Camp, starts a complete 15-second Delve on demand, and puts you in control: held WASD/arrow movement with diagonals, mouse click/drag walk-to-target, pause/flee, chasing slimes/bats/wisps, two orbiting blades, an auto-fired bolt, dropped pickups, a live 256-colour HUD, and a loot/result card. Terminal I/O uses the bundled [`ratterm`](https://github.com/KakiGit/ratterm) layer (`src/ratterm.rt`): raw mode, alternate screen, mouse capture, keyboard enhancement flags, synchronized updates, buffered ANSI command encoding, keyboard/mouse/resize events, and a held-direction input helper.
+A pure-Rattle program that opens in Nightfall Camp, starts a complete 15-second Delve on demand, and puts you in control: held WASD/arrow movement with diagonals, mouse click/drag walk-to-target, pause/flee, chasing slimes/bats/wisps, two orbiting blades, an auto-fired bolt, dropped pickups, a live HUD, and a loot/result card. The scene renders in **truecolor RGB** using **HD 2×2 quadrant cells** over an infinite **8-biome Voronoi-blended world** with biome decor, shadows, glows, and pixel-art sprites. Terminal I/O uses the bundled [`ratterm`](https://github.com/KakiGit/ratterm) layer (`src/ratterm.rt`): raw mode, alternate screen, mouse capture, keyboard enhancement flags, synchronized updates, buffered ANSI command encoding, keyboard/mouse/resize events, and a held-direction input helper.
 
-The GIF above is a recording of the compiled Rattle binary in a 100 × 24 terminal, not a mock-up.
+The GIF above is a highlight recording of the compiled Rattle binary in a 100 × 24 terminal (camp → Delve controls → jump cut → result card), not a mock-up.
 
 > **Rattle is a research preview from Anthropic.** This is an independent community demo, not affiliated with or endorsed by Anthropic. Rattle currently targets x86-64 Linux only.
 
@@ -52,7 +52,8 @@ The HUD/footer always shows the current operation hints, the HP bar, enemy count
 - **Auto-attacking gear** — two golden blades orbit the hero and carve through anything they touch; a bolt fires at the nearest enemy every 0.42s. Hits flash, spawn particles, and sometimes drop pickups.
 - **Survival** — contact with the swarm deals damage on a short cooldown. Gems add score, hearts restore health. If the hero falls the run ends in a defeat card; otherwise the Delve is cleared.
 - **Loot card** — the run freezes on a paper-style result screen with kills, score, time survived, and the loot line: `Dreaming Bow (Epic) · Eternal Chime (Legendary)`. Press `Enter`/`Esc`/`Space` to return to camp.
-- **Terminal rendering** — a 100 × 44 pixel world is packed into 100 × 22 half-block cells, quantized to the xterm 6×6×6 colour cube, and updated at 30 fps through `ratterm` with alternate screen, hidden cursor, mouse capture, synchronized updates, combined foreground/background colour commands, and cursor-addressed redraws. The endless ground blends between a dusk meadow and a crystal field as the camera follows the hero.
+- **Terminal rendering** — a 200 × 44 truecolor subpixel framebuffer is packed into 100 × 22 HD 2×2 quadrant cells (best two-color partition per cell, `▘▝▀▖▌▞▛▗▚▐▜▄▙▟█`). Terrain samples 8 Voronoi-blended biomes at full subpixel resolution with biome-specific flowers, tufts, snow, reeds and crystals; sprites, shadows, glows, particles, blade trails and the camp scene are drawn in 24-bit RGB. Each frame is wrapped in synchronized updates through `ratterm`, with truecolor `SetColors` commands and cursor-addressed cell updates at 30 fps. The HUD names the biome under the hero as the camera follows them.
+- **Pixel-art UI** — the camp screen combines a night-sky pixel banner, an animated-style campfire scene with the hunter, framed panels, truecolor typography and a confirmation dialog; the result card uses a paper-and-confetti pixel backdrop with a framed loot panel.
 
 ## 🔄 Interaction comparison with Rust Termpire
 
@@ -67,7 +68,7 @@ The HUD/footer always shows the current operation hints, the HP bar, enemy count
 | Menu/state operations | `Camp`, `Help`, `ConfirmQuit`, `ConfirmNew`, `Depot`, `Battle`, `Recover` | `Camp`, `Help`, `ConfirmQuit`, `Battle`, `Result`; Enter/B start, H/? help, Q/Ctrl-C confirm, Esc flee/back, P pause, result return |
 | Resize / minimum size | Live size query on each frame; minimum 50 × 13 with too-small message | Live size query + SIGWINCH event; minimum 100 × 24 with too-small message and redraw |
 | Gear / Depot / saves | 4×3 Depot, procedural items, equip/discard/swap, hero reroll, save/load/recovery | Not part of this compact sketch; no Depot, gear generation, save file, or recovery screen |
-| Run and rendering | 45-second Delve, gear-driven weapons, adaptive pacing, diff-cell encoder, GPU/Canvas/Kitty graphics | 15-second Delve, two blades + bolt, 30 fps half-block renderer through `ratterm` commands |
+| Run and rendering | 45-second Delve, gear-driven weapons, adaptive pacing, diff-cell encoder, GPU/Canvas/Kitty graphics | 15-second Delve, two blades + bolt, 30 fps truecolor 2×2 quadrant renderer through `ratterm` commands, 8 biome palettes, pixel-art sprites and pixelated camp/result backdrops |
 | Engine extras | F3 debug metrics, adaptive frame budgeting, Termforge shared renderer | Built-in input-state/parser self-test in `ratterm`; deterministic seeds per run |
 
 ## 🧩 How it relates to Termpire
@@ -77,7 +78,7 @@ The HUD/footer always shows the current operation hints, the HP bar, enemy count
 This repository is a **from-scratch Rattle sketch of the gameplay loop**, not a port or binding:
 
 - Implemented: camp/help/quit-confirm/result flows, held WASD/arrow movement with diagonals, click/drag steering with world target, pause/flee, resize guard, mouse capture, keyboard enhancement flags, and cleanup.
-- Deliberately omitted: the 4×3 Depot, procedural gear/auras, saves/recovery, hero reroll, debug overlay, Kitty graphics, and Termforge's threaded adaptive engine loop.
+- Deliberately omitted: the 4×3 Depot, procedural gear/auras, saves/recovery, hero reroll, debug overlay, Kitty native-image layers, diff-cell output encoding, adaptive frame budgeting, and Termforge's threaded engine loop (cell rendering is a full-frame 30 fps redraw).
 - It is deliberately deterministic and compact: a small std-only game plus the bundled single-file `ratterm` terminal layer. The pre-ratterm version was verified in Rattle's Rust-dialect safety mode; the interactive build trades that proof for raw-mode input (see the build note above).
 - The accompanying engine sketch is [termforge-rattle](https://github.com/KakiGit/termforge-rattle).
 
