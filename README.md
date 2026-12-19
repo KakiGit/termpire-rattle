@@ -3,10 +3,12 @@
 <p align="center"><em>A pure-Rattle, auto-playing bullet-heaven survivor demo inspired by <a href="https://github.com/KakiGit/Termpire">Termpire</a>.</em></p>
 
 <p align="center">
-  <img src="assets/preview.png" alt="termpire-rattle terminal output: a golden hero kite-dodges slimes and bats while yellow blades orbit and pickups drift nearby." width="1000">
+  <img src="assets/termpire-rattle.gif" alt="termpire-rattle demo recording: a golden hero kites slimes and bats while orbiting blades and auto-fired bolts clear the swarm, ending on a pink DELVE CLEARED loot card." width="1000">
 </p>
 
 A single-file, dependency-free Rattle program that runs a complete 15-second Delve: a kiting hero, chasing slimes/bats/wisps, two orbiting blades, an auto-fired bolt, dropped pickups, a live 256-colour HUD, and a loot/result card at the end.
+
+The GIF above is a real recording of the compiled Rattle binary (100 × 24 terminal cells, 1000 × 480 px, 20 fps), not a mock-up.
 
 > **Rattle is a research preview from Anthropic.** This is an independent community demo, not affiliated with or endorsed by Anthropic. Rattle currently targets x86-64 Linux only.
 
@@ -52,7 +54,7 @@ This repository is a **from-scratch Rattle sketch of the gameplay loop**, not a 
 
 ```text
 src/main.rt        the complete Rattle survivor demo
-assets/preview.png captured from the running terminal output
+assets/termpire-rattle.gif recording captured from the compiled Rattle binary
 MODULE.bazel       optional Bazel module (edit the Rattle checkout path)
 BUILD.bazel        optional rattle_binary target
 ```
