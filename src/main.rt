@@ -1,0 +1,823 @@
+//! Termpire-Rattle — a pure-Rattle bullet-heaven survivor demo.
+//!
+//! Inspired by Termpire: an auto-playing Delve with a kiting hero, chasing
+//! swarms, orbiting blades, auto-fired bolts, pickups, a live HUD and a loot
+//! celebration card. Everything renders to the terminal with half-block cells.
+//!
+//! Run:
+//!   rattle-run src/main.rt
+//!   rattle-run --proved --release src/main.rt
+
+#![dialect(Rust)]
+
+use std::io::{self, Write};
+use std::thread;
+use std::time::Duration;
+
+const COLS: usize = 100;
+const SCENE_ROWS: usize = 22;
+const PIX_W: usize = COLS;
+const PIX_H: usize = SCENE_ROWS * 2;
+const TOTAL_ROWS: usize = SCENE_ROWS + 2;
+const FPS: u32 = 30;
+const DT: f64 = 1.0 / FPS as f64;
+const RUN_SECONDS: f64 = 15.0;
+const RUN_FRAMES: usize = (RUN_SECONDS * FPS as f64) as usize;
+const VIEW_SCALE: f64 = 2.25;
+
+#[derive(Clone, Copy)]
+struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng { state: seed.max(1) }
+    }
+    fn next(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+    fn unit(&mut self) -> f64 {
+        (self.next() % 100_000) as f64 / 100_000.0
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.unit()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Enemy {
+    x: f64,
+    y: f64,
+    hp: f64,
+    max_hp: f64,
+    speed: f64,
+    kind: usize,
+    flash: f64,
+    alive: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Bolt {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    life: f64,
+    dmg: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Pickup {
+    x: f64,
+    y: f64,
+    kind: usize,
+    life: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Particle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    life: f64,
+    color: u8,
+}
+
+struct Game {
+    hx: f64,
+    hy: f64,
+    hp: f64,
+    max_hp: f64,
+    time: f64,
+    kills: u32,
+    score: u32,
+    spawn_timer: f64,
+    fire_timer: f64,
+    hit_cd: f64,
+    flash: f64,
+    enemies: Vec<Enemy>,
+    bolts: Vec<Bolt>,
+    pickups: Vec<Pickup>,
+    particles: Vec<Particle>,
+    rng: Rng,
+    won: bool,
+}
+
+impl Game {
+    fn new() -> Self {
+        Game {
+            hx: 0.0,
+            hy: 0.0,
+            hp: 100.0,
+            max_hp: 100.0,
+            time: 0.0,
+            kills: 0,
+            score: 0,
+            spawn_timer: 0.4,
+            fire_timer: 0.15,
+            hit_cd: 0.0,
+            flash: 0.0,
+            enemies: Vec::new(),
+            bolts: Vec::new(),
+            pickups: Vec::new(),
+            particles: Vec::new(),
+            rng: Rng::new(0xD31B_0001_CAFE_BABE),
+            won: true,
+        }
+    }
+
+    fn burst(&mut self, x: f64, y: f64, color: u8, count: usize) {
+        for _ in 0..count {
+            let a = self.rng.range(0.0, 6.283185307);
+            let s = self.rng.range(1.2, 4.8);
+            self.particles.push(Particle {
+                x,
+                y,
+                vx: a.cos() * s,
+                vy: a.sin() * s,
+                life: self.rng.range(0.25, 0.55),
+                color,
+            });
+        }
+    }
+
+    fn spawn_enemy(&mut self, kind: usize) {
+        let angle = self.rng.range(0.0, 6.283185307);
+        let distance = self.rng.range(17.0, 21.0);
+        let wave = (self.time / RUN_SECONDS).clamp(0.0, 1.0);
+        let hp = match kind {
+            0 => 16.0 + wave * 10.0,
+            1 => 10.0 + wave * 8.0,
+            _ => 24.0 + wave * 12.0,
+        };
+        let speed = match kind {
+            0 => self.rng.range(2.4, 3.1),
+            1 => self.rng.range(3.3, 4.1),
+            _ => self.rng.range(1.9, 2.5),
+        };
+        self.enemies.push(Enemy {
+            x: self.hx + angle.cos() * distance,
+            y: self.hy + angle.sin() * distance,
+            hp,
+            max_hp: hp,
+            speed,
+            kind,
+            flash: 0.0,
+            alive: true,
+        });
+    }
+
+    fn kill_enemy(&mut self, index: usize) {
+        self.enemies[index].alive = false;
+        self.kills += 1;
+        self.score += 10;
+        let ex = self.enemies[index].x;
+        let ey = self.enemies[index].y;
+        let kind = self.enemies[index].kind;
+        let color = match kind {
+            0 => 114,
+            1 => 177,
+            _ => 80,
+        };
+        self.burst(ex, ey, color, 9);
+        let roll = self.rng.unit();
+        if roll < 0.22 {
+            self.pickups.push(Pickup {
+                x: ex,
+                y: ey,
+                kind: 1,
+                life: 9.0,
+            });
+        } else if roll < 0.55 {
+            self.pickups.push(Pickup {
+                x: ex,
+                y: ey,
+                kind: 0,
+                life: 9.0,
+            });
+        }
+    }
+
+    fn update(&mut self) {
+        self.time += DT;
+        self.hit_cd = (self.hit_cd - DT).max(0.0);
+        self.flash = (self.flash - DT).max(0.0);
+
+        // Scripted kite path: a drifting figure-eight that keeps the swarm moving.
+        let vx = (self.time * 0.82).cos() * 5.2 + (self.time * 1.9).sin() * 1.4;
+        let vy = (self.time * 1.12).sin() * 4.2 + (self.time * 0.47).cos() * 1.5;
+        self.hx += vx * DT;
+        self.hy += vy * DT;
+
+        // Spawn waves, ramping up toward the end.
+        self.spawn_timer -= DT;
+        if self.spawn_timer <= 0.0 && self.time < RUN_SECONDS {
+            let progress = (self.time / RUN_SECONDS).clamp(0.0, 1.0);
+            self.spawn_timer = 0.36 - 0.16 * progress;
+            let kind = if self.rng.unit() < 0.18 + 0.22 * progress {
+                1
+            } else if self.rng.unit() < 0.25 {
+                2
+            } else {
+                0
+            };
+            self.spawn_enemy(kind);
+            if progress > 0.55 && self.rng.unit() < 0.35 {
+                self.spawn_enemy(kind);
+            }
+        }
+
+        // Fire a homing bolt at the nearest living enemy.
+        self.fire_timer -= DT;
+        if self.fire_timer <= 0.0 && self.time < RUN_SECONDS {
+            self.fire_timer = 0.42;
+            let mut best = self.enemies.len();
+            let mut best_d = 1.0e9;
+            for i in 0..self.enemies.len() {
+                if !self.enemies[i].alive {
+                    continue;
+                }
+                let dx = self.enemies[i].x - self.hx;
+                let dy = self.enemies[i].y - self.hy;
+                let d = dx * dx + dy * dy;
+                if d < best_d {
+                    best_d = d;
+                    best = i;
+                }
+            }
+            if best < self.enemies.len() {
+                let dx = self.enemies[best].x - self.hx;
+                let dy = self.enemies[best].y - self.hy;
+                let len = (dx * dx + dy * dy).sqrt().max(0.001);
+                self.bolts.push(Bolt {
+                    x: self.hx,
+                    y: self.hy,
+                    vx: dx / len * 24.0,
+                    vy: dy / len * 24.0,
+                    life: 1.25,
+                    dmg: 18.0,
+                });
+            }
+        }
+
+        // Move enemies toward the hero and resolve contact damage.
+        for i in 0..self.enemies.len() {
+            if !self.enemies[i].alive {
+                continue;
+            }
+            let dx = self.hx - self.enemies[i].x;
+            let dy = self.hy - self.enemies[i].y;
+            let dist = (dx * dx + dy * dy).sqrt().max(0.001);
+            if dist > 1.45 {
+                let step = self.enemies[i].speed * DT;
+                self.enemies[i].x += dx / dist * step;
+                self.enemies[i].y += dy / dist * step;
+            }
+            self.enemies[i].flash = (self.enemies[i].flash - DT).max(0.0);
+            if dist < 1.85 && self.hit_cd <= 0.0 {
+                self.hp = (self.hp - 5.0).max(0.0);
+                self.hit_cd = 0.42;
+                self.flash = 0.22;
+            }
+        }
+
+        // Two orbiting blades carve through nearby enemies.
+        let orbit = 5.1;
+        let a = self.time * 4.3;
+        let blades = [
+            (self.hx + a.cos() * orbit, self.hy + a.sin() * orbit),
+            (self.hx - a.cos() * orbit, self.hy - a.sin() * orbit),
+        ];
+        let blade_dmg = 46.0 * DT;
+        for i in 0..self.enemies.len() {
+            if !self.enemies[i].alive {
+                continue;
+            }
+            let mut hit = false;
+            for b in blades {
+                let dx = self.enemies[i].x - b.0;
+                let dy = self.enemies[i].y - b.1;
+                if dx * dx + dy * dy < 2.35 * 2.35 {
+                    hit = true;
+                }
+            }
+            if hit {
+                self.enemies[i].hp -= blade_dmg;
+                self.enemies[i].flash = 0.08;
+            }
+        }
+
+        // Bolts travel and hit the first enemy they touch.
+        for i in 0..self.bolts.len() {
+            if self.bolts[i].life <= 0.0 {
+                continue;
+            }
+            self.bolts[i].x += self.bolts[i].vx * DT;
+            self.bolts[i].y += self.bolts[i].vy * DT;
+            self.bolts[i].life -= DT;
+            for j in 0..self.enemies.len() {
+                if !self.enemies[j].alive {
+                    continue;
+                }
+                let dx = self.enemies[j].x - self.bolts[i].x;
+                let dy = self.enemies[j].y - self.bolts[i].y;
+                if dx * dx + dy * dy < 1.25 * 1.25 {
+                    self.enemies[j].hp -= self.bolts[i].dmg;
+                    self.enemies[j].flash = 0.12;
+                    self.burst(self.bolts[i].x, self.bolts[i].y, 228, 4);
+                    self.bolts[i].life = 0.0;
+                    break;
+                }
+            }
+        }
+
+        // Resolve deaths after damage passes.
+        for i in 0..self.enemies.len() {
+            if self.enemies[i].alive && self.enemies[i].hp <= 0.0 {
+                self.kill_enemy(i);
+            }
+        }
+
+        // Pickups drift toward the hero and are collected on contact.
+        for i in 0..self.pickups.len() {
+            if self.pickups[i].life <= 0.0 {
+                continue;
+            }
+            let dx = self.hx - self.pickups[i].x;
+            let dy = self.hy - self.pickups[i].y;
+            let dist = (dx * dx + dy * dy).sqrt().max(0.001);
+            if dist < 6.0 {
+                self.pickups[i].x += dx / dist * 10.0 * DT;
+                self.pickups[i].y += dy / dist * 10.0 * DT;
+            }
+            if dist < 1.2 {
+                if self.pickups[i].kind == 0 {
+                    self.score += 15;
+                } else {
+                    self.hp = (self.hp + 8.0).min(self.max_hp);
+                }
+                self.burst(self.pickups[i].x, self.pickups[i].y, 228, 4);
+                self.pickups[i].life = 0.0;
+            }
+            self.pickups[i].life -= DT;
+        }
+
+        // Particles.
+        for i in 0..self.particles.len() {
+            if self.particles[i].life <= 0.0 {
+                continue;
+            }
+            self.particles[i].x += self.particles[i].vx * DT;
+            self.particles[i].y += self.particles[i].vy * DT;
+            self.particles[i].life -= DT;
+        }
+
+        // Sweep dead entities out of the vectors.
+        let mut kept_enemies = Vec::new();
+        for e in &self.enemies {
+            if e.alive {
+                kept_enemies.push(*e);
+            }
+        }
+        self.enemies = kept_enemies;
+        let mut kept_bolts = Vec::new();
+        for b in &self.bolts {
+            if b.life > 0.0 {
+                kept_bolts.push(*b);
+            }
+        }
+        self.bolts = kept_bolts;
+        let mut kept_pickups = Vec::new();
+        for p in &self.pickups {
+            if p.life > 0.0 {
+                kept_pickups.push(*p);
+            }
+        }
+        self.pickups = kept_pickups;
+        let mut kept_particles = Vec::new();
+        for p in &self.particles {
+            if p.life > 0.0 {
+                kept_particles.push(*p);
+            }
+        }
+        self.particles = kept_particles;
+
+        if self.hp <= 0.0 {
+            self.won = false;
+        }
+        if self.time >= RUN_SECONDS && self.hp > 0.0 {
+            self.won = true;
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.time >= RUN_SECONDS || self.hp <= 0.0
+    }
+}
+
+fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+fn xterm(r: u8, g: u8, b: u8) -> u8 {
+    let rq = (r as u32 * 5 + 127) / 255;
+    let gq = (g as u32 * 5 + 127) / 255;
+    let bq = (b as u32 * 5 + 127) / 255;
+    (16 + 36 * rq + 6 * gq + bq) as u8
+}
+
+fn plot(fb: &mut Vec<u8>, x: i32, y: i32, color: u8) {
+    if x < 0 || y < 0 || x >= PIX_W as i32 || y >= PIX_H as i32 {
+        return;
+    }
+    fb[y as usize * PIX_W + x as usize] = color;
+}
+
+fn fill_circle(fb: &mut Vec<u8>, cx: i32, cy: i32, r: i32, color: u8) {
+    let rr = r * r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= rr {
+                plot(fb, cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
+fn draw_diamond(fb: &mut Vec<u8>, cx: i32, cy: i32, r: i32, color: u8) {
+    for dy in -r..=r {
+        let span = r - dy.abs();
+        for dx in -span..=span {
+            plot(fb, cx + dx, cy + dy, color);
+        }
+    }
+}
+
+fn draw_slime(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
+    let body = if flash { 230 } else { 78 };
+    let shade = if flash { 228 } else { 35 };
+    fill_circle(fb, cx, cy - 1, 3, shade);
+    fill_circle(fb, cx - 1, cy - 2, 2, body);
+    fill_circle(fb, cx + 1, cy - 2, 2, body);
+    fill_circle(fb, cx, cy - 1, 2, body);
+    plot(fb, cx - 1, cy - 2, 16);
+    plot(fb, cx + 1, cy - 2, 16);
+    plot(fb, cx - 2, cy + 1, shade);
+    plot(fb, cx + 2, cy + 1, shade);
+}
+
+fn draw_bat(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
+    let body = if flash { 230 } else { 141 };
+    fill_circle(fb, cx, cy, 2, body);
+    plot(fb, cx - 3, cy - 1, body);
+    plot(fb, cx - 4, cy - 2, body);
+    plot(fb, cx + 3, cy - 1, body);
+    plot(fb, cx + 4, cy - 2, body);
+    plot(fb, cx - 1, cy - 1, 231);
+    plot(fb, cx + 1, cy - 1, 231);
+}
+
+fn draw_wisp(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
+    let body = if flash { 230 } else { 80 };
+    let halo = 30;
+    fill_circle(fb, cx, cy, 4, halo);
+    fill_circle(fb, cx, cy, 2, body);
+    plot(fb, cx - 1, cy - 1, 231);
+    plot(fb, cx + 1, cy - 1, 231);
+}
+
+fn draw_hero(fb: &mut Vec<u8>, cx: i32, cy: i32, flash: bool) {
+    let body = if flash { 231 } else { 220 };
+    let shade = if flash { 230 } else { 178 };
+    // Ears, round body, little crown.
+    plot(fb, cx - 3, cy - 5, shade);
+    plot(fb, cx - 2, cy - 5, body);
+    plot(fb, cx + 2, cy - 5, body);
+    plot(fb, cx + 3, cy - 5, shade);
+    fill_circle(fb, cx, cy, 5, shade);
+    fill_circle(fb, cx - 1, cy - 1, 4, body);
+    fill_circle(fb, cx + 1, cy - 1, 4, body);
+    fill_circle(fb, cx, cy, 4, body);
+    fill_circle(fb, cx, cy + 1, 2, 230);
+    plot(fb, cx - 2, cy, 52);
+    plot(fb, cx + 2, cy, 52);
+    plot(fb, cx - 1, cy + 2, 203);
+    plot(fb, cx + 1, cy + 2, 203);
+    // Sparkling focus ring.
+    for p in [
+        (-7, 0),
+        (7, 0),
+        (0, -7),
+        (0, 7),
+        (-5, -5),
+        (5, -5),
+        (-5, 5),
+        (5, 5),
+    ] {
+        plot(fb, cx + p.0, cy + p.1, 228);
+    }
+}
+
+fn render_world(g: &Game) -> Vec<u8> {
+    let mut fb = vec![0u8; PIX_W * PIX_H];
+    let cx = PIX_W as f64 * 0.5;
+    let cy = PIX_H as f64 * 0.5;
+    let biome = clamp((g.hx * 0.035).sin() * 0.5 + 0.5, 0.0, 1.0);
+    // Ground: a clean darkened meadow / crystal gradient with sparse soft dust.
+    for y in 0..PIX_H {
+        let ty = y as f64 / (PIX_H - 1) as f64;
+        for x in 0..PIX_W {
+            let wx = g.hx + (x as f64 - cx) / VIEW_SCALE;
+            let wy = g.hy + (y as f64 - cy) / VIEW_SCALE;
+            let dx = (x as f64 - cx) / (PIX_W as f64 * 0.55);
+            let dy = (y as f64 - cy) / (PIX_H as f64 * 0.60);
+            let glow = clamp(1.0 - (dx * dx + dy * dy).sqrt(), 0.0, 1.0);
+            let r = 22.0 + 6.0 * ty + biome * (12.0 - 2.0 * ty) + glow * 9.0;
+            let gg = 38.0 + 44.0 * ty + biome * (-14.0 + 2.0 * ty) + glow * 13.0;
+            let b = 68.0 + 16.0 * ty + biome * (2.0 + 14.0 * ty) + glow * 16.0;
+            let mut color = xterm(r as u8, gg as u8, b as u8);
+            let cell_x = (wx * 2.7).floor() as i32;
+            let cell_y = (wy * 2.7).floor() as i32;
+            let h = (cell_x as u32).wrapping_mul(73856093) ^ (cell_y as u32).wrapping_mul(19349663);
+            let h = h ^ (h >> 13);
+            if h % 89 == 0 {
+                color = xterm((r + 16.0) as u8, (gg + 15.0) as u8, (b + 16.0) as u8);
+            } else if h % 131 == 0 {
+                color = xterm((r * 0.80) as u8, (gg * 0.80) as u8, (b * 0.80) as u8);
+            }
+            fb[y * PIX_W + x] = color;
+        }
+    }
+
+    // Pickups (late update wins ties by drawing after ground, before actors).
+    for p in &g.pickups {
+        let sx = ((p.x - g.hx) * VIEW_SCALE + cx).round() as i32;
+        let sy = ((p.y - g.hy) * VIEW_SCALE + cy).round() as i32;
+        let color = if p.kind == 0 { 220 } else { 204 };
+        draw_diamond(&mut fb, sx, sy, 2, color);
+        plot(&mut fb, sx, sy, 231);
+    }
+
+    // Enemies.
+    for e in &g.enemies {
+        let sx = ((e.x - g.hx) * VIEW_SCALE + cx).round() as i32;
+        let sy = ((e.y - g.hy) * VIEW_SCALE + cy).round() as i32;
+        match e.kind {
+            0 => draw_slime(&mut fb, sx, sy, e.flash > 0.0),
+            1 => draw_bat(&mut fb, sx, sy, e.flash > 0.0),
+            _ => draw_wisp(&mut fb, sx, sy, e.flash > 0.0),
+        }
+        // Tiny hp pips above wounded enemies.
+        if e.hp < e.max_hp && e.hp > 0.0 {
+            let pips = ((e.hp / e.max_hp) * 4.0).ceil() as i32;
+            for p in 0..pips {
+                plot(&mut fb, sx - 2 + p, sy - 6, 228);
+            }
+        }
+    }
+
+    // Hero at the centre of the camera.
+    let hcx = cx.round() as i32;
+    let hcy = cy.round() as i32;
+    draw_hero(&mut fb, hcx, hcy, g.flash > 0.0);
+
+    // Orbiting blades.
+    let orbit = 5.1 * VIEW_SCALE;
+    let a = g.time * 4.3;
+    for dir in [1.0, -1.0] {
+        let bx = (cx + dir * a.cos() * orbit).round() as i32;
+        let by = (cy + dir * a.sin() * orbit).round() as i32;
+        for d in -2..=2 {
+            plot(&mut fb, bx + d, by, 226);
+            plot(&mut fb, bx, by + d, 228);
+        }
+        plot(&mut fb, bx, by, 231);
+    }
+
+    // Bolts and particles.
+    for b in &g.bolts {
+        let sx = ((b.x - g.hx) * VIEW_SCALE + cx).round() as i32;
+        let sy = ((b.y - g.hy) * VIEW_SCALE + cy).round() as i32;
+        plot(&mut fb, sx, sy, 231);
+        plot(&mut fb, sx - 1, sy, 87);
+        plot(&mut fb, sx + 1, sy, 87);
+        plot(&mut fb, sx, sy - 1, 87);
+        plot(&mut fb, sx, sy + 1, 87);
+    }
+    for p in &g.particles {
+        let sx = ((p.x - g.hx) * VIEW_SCALE + cx).round() as i32;
+        let sy = ((p.y - g.hy) * VIEW_SCALE + cy).round() as i32;
+        plot(&mut fb, sx, sy, p.color);
+    }
+    fb
+}
+
+fn scene_string(fb: &[u8], fg_codes: &[String], bg_codes: &[String]) -> String {
+    let mut out = String::new();
+    for row in 0..SCENE_ROWS {
+        let cursor = row + 2;
+        out.push_str(&format!("\x1b[{cursor};1H"));
+        let mut prev_fg: i32 = -1;
+        let mut prev_bg: i32 = -1;
+        for x in 0..COLS {
+            let top = fb[(row * 2) * PIX_W + x] as i32;
+            let bottom = fb[(row * 2 + 1) * PIX_W + x] as i32;
+            if top != prev_fg {
+                out.push_str(&fg_codes[top as usize]);
+                prev_fg = top;
+            }
+            if bottom != prev_bg {
+                out.push_str(&bg_codes[bottom as usize]);
+                prev_bg = bottom;
+            }
+            out.push('▀');
+        }
+    }
+    out
+}
+
+fn pad_line(text: &str, width: usize) -> String {
+    let used = text.chars().count();
+    if used >= width {
+        text.to_string()
+    } else {
+        format!("{}{}", text, " ".repeat(width - used))
+    }
+}
+
+fn header(g: &Game) -> String {
+    let left = " ✦ TERMPIRE · RATTLE DEMO";
+    let wave = 1 + (g.time / 4.0) as u32;
+    let right = format!(
+        "CATCH THE NIGHT · {}s · Wave {} · {} kills · {} pts ",
+        (RUN_SECONDS - g.time).max(0.0).ceil() as u32,
+        wave,
+        g.kills,
+        g.score
+    );
+    let used = left.chars().count() + right.chars().count();
+    let gap = if COLS > used { COLS - used } else { 0 };
+    format!(
+        "\x1b[1;1H\x1b[0m\x1b[1m\x1b[48;5;54m\x1b[38;5;230m{}{}{}\x1b[0m",
+        left,
+        " ".repeat(gap),
+        right
+    )
+}
+
+fn footer(g: &Game) -> String {
+    let hp_ratio = clamp(g.hp / g.max_hp, 0.0, 1.0);
+    let filled = (hp_ratio * 10.0).round() as usize;
+    let hp_bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
+    let hp_color = if hp_ratio > 0.5 {
+        "\x1b[38;5;77m"
+    } else if hp_ratio > 0.25 {
+        "\x1b[38;5;220m"
+    } else {
+        "\x1b[38;5;203m"
+    };
+    let left = format!(
+        "\x1b[48;5;236m\x1b[38;5;250m HP {} {}/{} ",
+        format!("{}{}", hp_color, hp_bar),
+        g.hp.ceil() as u32,
+        g.max_hp as u32
+    );
+    let right = format!(
+        "\x1b[38;5;250m 2 blades · 1 bolt · {} enemies · {} pickups ",
+        g.enemies.len(),
+        g.pickups.len()
+    );
+    // Width calculation ignores ANSI escapes; pad with plain spaces before reset.
+    let plain_left_len = format!(" HP ██████████ 100/100 ").chars().count();
+    let right_plain = format!(
+        " 2 blades · 1 bolt · {} enemies · {} pickups ",
+        g.enemies.len(),
+        g.pickups.len()
+    );
+    let gap = if COLS > plain_left_len + right_plain.chars().count() {
+        COLS - plain_left_len - right_plain.chars().count()
+    } else {
+        0
+    };
+    format!(
+        "\x1b[{};1H\x1b[0m{}{}{}\x1b[0m",
+        TOTAL_ROWS,
+        left,
+        " ".repeat(gap),
+        right
+    )
+}
+
+fn center_pad(text: &str, width: usize) -> String {
+    let used = text.chars().count();
+    if used >= width {
+        text.to_string()
+    } else {
+        let left = (width - used) / 2;
+        let right = width - used - left;
+        format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
+    }
+}
+
+fn end_card(g: &Game) -> String {
+    let title = if g.won {
+        "✦ DELVE CLEARED ✦"
+    } else {
+        "✧ THE NIGHT WINS ✧"
+    };
+    let subtitle = if g.won {
+        "Loot revealed: Dreaming Bow (Epic) · Eternal Chime (Legendary)"
+    } else {
+        "The swarm closed in. Roll a new hero and try again."
+    };
+    let mut out = String::new();
+    out.push_str("\x1b[2J\x1b[H");
+    for row in 1..=TOTAL_ROWS {
+        let cursor = format!("\x1b[{row};1H");
+        out.push_str(&cursor);
+        if row >= 5 && row <= 19 {
+            out.push_str("\x1b[48;5;224m\x1b[38;5;54m");
+            out.push(' ');
+            let inner = COLS - 2;
+            if row == 9 {
+                let line = center_pad(title, inner);
+                out.push_str(&line);
+            } else if row == 12 {
+                let line = center_pad(subtitle, inner);
+                out.push_str(&line);
+            } else if row == 15 {
+                let line = format!("{} kills  ·  {} points  ·  {:.1}s survived", g.kills, g.score, g.time.min(RUN_SECONDS));
+                out.push_str(&center_pad(&line, inner));
+            } else if row == 17 {
+                let line = "Termpire-Rattle · pure Rattle survivor demo";
+                out.push_str(&center_pad(line, inner));
+            } else {
+                out.push_str(&" ".repeat(inner));
+            }
+            out.push(' ');
+        } else {
+            out.push_str("\x1b[48;5;54m\x1b[38;5;230m");
+            let line = if row == 1 {
+                center_pad("✦ TERMPIRE · RATTLE DEMO ✦", COLS)
+            } else if row == TOTAL_ROWS {
+                center_pad("swipe-free auto-battler · 30 fps · 256-colour half-block cells", COLS)
+            } else {
+                " ".repeat(COLS)
+            };
+            out.push_str(&line);
+        }
+        out.push_str("\x1b[0m");
+    }
+    let _ = (pad_line, header);
+    out
+}
+
+fn main() -> io::Result<()> {
+    let mut out = io::stdout();
+    let mut fg_codes = Vec::new();
+    let mut bg_codes = Vec::new();
+    for i in 0..256 {
+        fg_codes.push(format!("\x1b[38;5;{i}m"));
+        bg_codes.push(format!("\x1b[48;5;{i}m"));
+    }
+    let mut game = Game::new();
+    let frame_delay = Duration::from_millis(1000 / FPS as u64);
+    out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J")?;
+    out.flush()?;
+
+    let mut frame = 0;
+    while frame < RUN_FRAMES && !game.finished() {
+        game.update();
+        let fb = render_world(&game);
+        let mut screen = String::new();
+        screen.push_str("\x1b[H");
+        screen.push_str(&header(&game));
+        screen.push_str(&scene_string(&fb, &fg_codes, &bg_codes));
+        screen.push_str(&footer(&game));
+        out.write_all(screen.as_bytes())?;
+        out.flush()?;
+        thread::sleep(frame_delay);
+        frame += 1;
+    }
+    // Hold the loot / result card for a beat so it can be read.
+    let card = end_card(&game);
+    out.write_all(card.as_bytes())?;
+    out.flush()?;
+    thread::sleep(Duration::from_millis(2800));
+    out.write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l")?;
+    out.flush()?;
+    Ok(())
+}

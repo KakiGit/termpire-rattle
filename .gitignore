@@ -1,0 +1,5 @@
+/target
+/build
+*.bin
+*save*
+__pycache__/
