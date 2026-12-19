@@ -26,7 +26,7 @@ const MIN_COLS: usize = 50;
 const MIN_ROWS: usize = 13;
 const FALLBACK_COLS: u16 = 80;
 const FALLBACK_ROWS: u16 = 24;
-const FPS: u32 = 30;
+const FPS: u32 = 60;
 const DT: f64 = 1.0 / FPS as f64;
 const RUN_SECONDS: f64 = 15.0;
 const VIEW_SCALE: f64 = 2.25;
@@ -256,6 +256,87 @@ impl Rng {
     }
     fn range(&mut self, lo: f64, hi: f64) -> f64 {
         lo + (hi - lo) * self.unit()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BiomeSite {
+    x: f64,
+    y: f64,
+    base: Rgb,
+}
+
+struct BiomeSiteCache {
+    x0: i32,
+    y0: i32,
+    cols: i32,
+    sites: Vec<BiomeSite>,
+}
+
+impl BiomeSiteCache {
+    fn build(seed: u64, left: f64, top: f64, world_w: f64, world_h: f64) -> Self {
+        let cx0 = (left / BIOME_CELL_W).floor() as i32 - 1;
+        let cy0 = (top / BIOME_CELL_H).floor() as i32 - 1;
+        let cx1 = ((left + world_w) / BIOME_CELL_W).floor() as i32 + 1;
+        let cy1 = ((top + world_h) / BIOME_CELL_H).floor() as i32 + 1;
+        let cols = (cx1 - cx0 + 1).max(1);
+        let rows = (cy1 - cy0 + 1).max(1);
+        let mut sites = Vec::with_capacity((cols * rows) as usize);
+        for oy in 0..rows {
+            for ox in 0..cols {
+                let cx = cx0 + ox;
+                let cy = cy0 + oy;
+                let h = hash_cell(cx, cy, seed);
+                let fx = ((h & 0xffff) as f64) / 65535.0;
+                let fy = (((h >> 16) & 0xffff) as f64) / 65535.0;
+                let biome = ((h >> 32) % 8) as usize;
+                let (base, _, _) = biome_palette(biome);
+                sites.push(BiomeSite {
+                    x: (cx as f64 + 0.16 + 0.68 * fx) * BIOME_CELL_W,
+                    y: (cy as f64 + 0.16 + 0.68 * fy) * BIOME_CELL_H,
+                    base,
+                });
+            }
+        }
+        BiomeSiteCache {
+            x0: cx0,
+            y0: cy0,
+            cols,
+            sites,
+        }
+    }
+    fn get(&self, cx: i32, cy: i32) -> BiomeSite {
+        let ox = (cx - self.x0).clamp(0, self.cols - 1);
+        let oy = (cy - self.y0).clamp(0, self.sites.len() as i32 / self.cols - 1);
+        self.sites[(oy * self.cols + ox) as usize]
+    }
+}
+
+fn terrain_color_cached(cache: &BiomeSiteCache, x: f64, y: f64) -> Rgb {
+    let cx = (x / BIOME_CELL_W).floor() as i32;
+    let cy = (y / BIOME_CELL_H).floor() as i32;
+    let mut total = 0.0;
+    let mut red = 0.0;
+    let mut green = 0.0;
+    let mut blue = 0.0;
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            let site = cache.get(cx + ox, cy + oy);
+            let dx = x - site.x;
+            let dy = (y - site.y) * 1.15;
+            let d2 = dx * dx + dy * dy + 18.0;
+            let weight = 1.0 / (d2 * d2);
+            red += (site.base.r as f64) * weight;
+            green += (site.base.g as f64) * weight;
+            blue += (site.base.b as f64) * weight;
+            total += weight;
+        }
+    }
+    let inv = 1.0 / total.max(0.000001);
+    Rgb {
+        r: clamp(red * inv, 0.0, 255.0).round() as u8,
+        g: clamp(green * inv, 0.0, 255.0).round() as u8,
+        b: clamp(blue * inv, 0.0, 255.0).round() as u8,
     }
 }
 
@@ -987,8 +1068,19 @@ fn fill_diamond(
 }
 
 /// Draw one square logical pixel (10×10 px on screen): 2 subpixels wide, 1 tall.
-fn block(fb: &mut Vec<Rgb>, w: i32, h: i32, lx: i32, ly: i32, color: Rgb) {
-    fill_rect(fb, w, h, lx * 2, ly, 2, 1, color);
+fn block(fb: &mut Vec<Rgb>, w: i32, h: i32, lx: i32, ly: i32, color: Rgb, art_scale: f64) {
+    let bw = ((2.0 * art_scale).round() as i32).max(1);
+    let bh = ((1.0 * art_scale).round() as i32).max(1);
+    fill_rect(
+        fb,
+        w,
+        h,
+        lx * 2 + 1 - bw / 2,
+        ly + (1 - bh) / 2,
+        bw,
+        bh,
+        color,
+    );
 }
 
 fn world_fx(g: &Game, wx: f64, fb_w: i32) -> f64 {
@@ -1022,7 +1114,7 @@ fn particle_color(code: u8) -> Rgb {
     }
 }
 
-fn draw_biome_decor(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
+fn draw_biome_decor(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, art_scale: f64) {
     const GRID_X: f64 = 5.6;
     const GRID_Y: f64 = 4.7;
     let world_w = (w as f64) / VIEW_SCALE_X;
@@ -1053,40 +1145,40 @@ fn draw_biome_decor(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
             match biome {
                 0 | 1 | 5 => {
                     if hashed % 3 == 0 {
-                        block(fb, w, h, lx, ly, CREAM);
-                        block(fb, w, h, lx + 1, ly, accent);
-                        block(fb, w, h, lx - 1, ly, accent);
-                        block(fb, w, h, lx, ly + 1, accent);
-                        block(fb, w, h, lx, ly - 1, accent);
+                        block(fb, w, h, lx, ly, CREAM, art_scale);
+                        block(fb, w, h, lx + 1, ly, accent, art_scale);
+                        block(fb, w, h, lx - 1, ly, accent, art_scale);
+                        block(fb, w, h, lx, ly + 1, accent, art_scale);
+                        block(fb, w, h, lx, ly - 1, accent, art_scale);
                     } else {
-                        block(fb, w, h, lx, ly, shade.shade(0.9));
-                        block(fb, w, h, lx + 1, ly - 1, shade);
-                        block(fb, w, h, lx - 1, ly + 1, shade);
+                        block(fb, w, h, lx, ly, shade.shade(0.9), art_scale);
+                        block(fb, w, h, lx + 1, ly - 1, shade, art_scale);
+                        block(fb, w, h, lx - 1, ly + 1, shade, art_scale);
                     }
                 }
                 2 | 3 => {
-                    block(fb, w, h, lx, ly, accent);
-                    block(fb, w, h, lx + 1, ly, CREAM);
-                    block(fb, w, h, lx - 1, ly + 1, shade);
+                    block(fb, w, h, lx, ly, accent, art_scale);
+                    block(fb, w, h, lx + 1, ly, CREAM, art_scale);
+                    block(fb, w, h, lx - 1, ly + 1, shade, art_scale);
                 }
                 4 => {
-                    block(fb, w, h, lx, ly, CREAM);
-                    block(fb, w, h, lx + 1, ly, accent);
-                    block(fb, w, h, lx - 1, ly, accent);
-                    block(fb, w, h, lx, ly + 1, accent);
-                    block(fb, w, h, lx, ly - 1, accent);
+                    block(fb, w, h, lx, ly, CREAM, art_scale);
+                    block(fb, w, h, lx + 1, ly, accent, art_scale);
+                    block(fb, w, h, lx - 1, ly, accent, art_scale);
+                    block(fb, w, h, lx, ly + 1, accent, art_scale);
+                    block(fb, w, h, lx, ly - 1, accent, art_scale);
                 }
                 6 => {
-                    block(fb, w, h, lx, ly, shade.shade(0.8));
-                    block(fb, w, h, lx + 1, ly, shade.shade(0.8));
-                    block(fb, w, h, lx, ly - 1, accent);
+                    block(fb, w, h, lx, ly, shade.shade(0.8), art_scale);
+                    block(fb, w, h, lx + 1, ly, shade.shade(0.8), art_scale);
+                    block(fb, w, h, lx, ly - 1, accent, art_scale);
                 }
                 _ => {
-                    block(fb, w, h, lx, ly, accent);
-                    block(fb, w, h, lx + 1, ly, accent);
-                    block(fb, w, h, lx - 1, ly, accent);
-                    block(fb, w, h, lx, ly - 1, CREAM);
-                    block(fb, w, h, lx, ly + 1, accent.shade(0.85));
+                    block(fb, w, h, lx, ly, accent, art_scale);
+                    block(fb, w, h, lx + 1, ly, accent, art_scale);
+                    block(fb, w, h, lx - 1, ly, accent, art_scale);
+                    block(fb, w, h, lx, ly - 1, CREAM, art_scale);
+                    block(fb, w, h, lx, ly + 1, accent.shade(0.85), art_scale);
                 }
             }
         }
@@ -1095,68 +1187,212 @@ fn draw_biome_decor(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
 
 // ── Animated truecolor sprites ──────────────────────────────────────────────
 
-fn draw_slime(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+fn sc(v: i32, scale: f64) -> i32 {
+    (v as f64 * scale).round() as i32
+}
+
+fn sr(v: i32, scale: f64) -> i32 {
+    ((v as f64 * scale).round() as i32).max(1)
+}
+
+fn s_plot(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, scale: f64, dx: i32, dy: i32, color: Rgb) {
+    plot(fb, w, h, cx + sc(dx, scale), cy + sc(dy, scale), color);
+}
+
+fn s_blend_ellipse(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    scale: f64,
+    dx: i32,
+    dy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+    amount: f64,
+) {
+    blend_ellipse(
+        fb,
+        w,
+        h,
+        cx + sc(dx, scale),
+        cy + sc(dy, scale),
+        sr(rx, scale),
+        sr(ry, scale),
+        color,
+        amount,
+    );
+}
+
+fn s_ellipse(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    scale: f64,
+    dx: i32,
+    dy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+) {
+    fill_ellipse(
+        fb,
+        w,
+        h,
+        cx + sc(dx, scale),
+        cy + sc(dy, scale),
+        sr(rx, scale),
+        sr(ry, scale),
+        color,
+    );
+}
+
+fn s_rect(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    scale: f64,
+    dx: i32,
+    dy: i32,
+    rw: i32,
+    rh: i32,
+    color: Rgb,
+) {
+    fill_rect(
+        fb,
+        w,
+        h,
+        cx + sc(dx, scale),
+        cy + sc(dy, scale),
+        ((rw as f64 * scale).round() as i32).max(1),
+        ((rh as f64 * scale).round() as i32).max(1),
+        color,
+    );
+}
+
+fn s_diamond(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    scale: f64,
+    dx: i32,
+    dy: i32,
+    rx: i32,
+    ry: i32,
+    color: Rgb,
+) {
+    fill_diamond(
+        fb,
+        w,
+        h,
+        cx + sc(dx, scale),
+        cy + sc(dy, scale),
+        sr(rx, scale),
+        sr(ry, scale),
+        color,
+    );
+}
+
+fn draw_slime(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    time: f64,
+    phase: f64,
+    flash: bool,
+    scale: f64,
+) {
     let wobble = ((time * 8.0 + phase).sin() * 1.1).round() as i32;
     let rx = 7 + wobble;
     let ry = 4;
-    blend_ellipse(fb, w, h, cx, cy + 4, rx + 2, 1, SHADOW, 0.36);
-    fill_ellipse(fb, w, h, cx, cy, rx + 1, ry + 1, OUTLINE);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 4, rx + 2, 1, SHADOW, 0.36);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, rx + 1, ry + 1, OUTLINE);
     let body = if flash { WHITE } else { SLIME_BODY };
     let dark = if flash { CREAM } else { SLIME_DARK };
     let light = if flash { WHITE } else { SLIME_LIGHT };
-    fill_ellipse(fb, w, h, cx, cy, rx, ry, dark);
-    fill_ellipse(fb, w, h, cx, cy - 1, rx - 1, (ry - 1).max(1), body);
-    blend_ellipse(fb, w, h, cx - 3, cy - 2, 3, 1, light, 0.72);
-    fill_ellipse(fb, w, h, cx - 3, cy - 1, 1, 1, EYE);
-    fill_ellipse(fb, w, h, cx + 3, cy - 1, 1, 1, EYE);
-    plot(fb, w, h, cx - 3, cy - 2, WHITE);
-    plot(fb, w, h, cx + 3, cy - 2, WHITE);
-    blend_ellipse(fb, w, h, cx - 5, cy + 1, 2, 1, BLUSH, 0.75);
-    blend_ellipse(fb, w, h, cx + 5, cy + 1, 2, 1, BLUSH, 0.75);
-    fill_rect(fb, w, h, cx - 1, cy + 2, 2, 1, MOUTH);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, rx, ry, dark);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, -1, rx - 1, (ry - 1).max(1), body);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -3, -2, 3, 1, light, 0.72);
+    s_ellipse(fb, w, h, cx, cy, scale, -3, -1, 1, 1, EYE);
+    s_ellipse(fb, w, h, cx, cy, scale, 3, -1, 1, 1, EYE);
+    s_plot(fb, w, h, cx, cy, scale, -3, -2, WHITE);
+    s_plot(fb, w, h, cx, cy, scale, 3, -2, WHITE);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -5, 1, 2, 1, BLUSH, 0.75);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 5, 1, 2, 1, BLUSH, 0.75);
+    s_rect(fb, w, h, cx, cy, scale, -1, 2, 2, 1, MOUTH);
 }
 
-fn draw_bat(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+fn draw_bat(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    time: f64,
+    phase: f64,
+    flash: bool,
+    scale: f64,
+) {
     let flap = ((time * 16.0 + phase).sin() * 1.8).round() as i32;
-    blend_ellipse(fb, w, h, cx, cy + 4, 8, 1, SHADOW, 0.34);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 4, 8, 1, SHADOW, 0.34);
     let body = if flash { WHITE } else { BAT_BODY };
     let dark = if flash { CREAM } else { BAT_DARK };
     let light = if flash { WHITE } else { BAT_LIGHT };
-    fill_ellipse(fb, w, h, cx - 7, cy - flap, 5, 2, OUTLINE);
-    fill_ellipse(fb, w, h, cx - 7, cy - flap, 4, 1, dark);
-    fill_ellipse(fb, w, h, cx - 5, cy - flap - 1, 2, 1, body);
-    fill_ellipse(fb, w, h, cx + 7, cy + flap, 5, 2, OUTLINE);
-    fill_ellipse(fb, w, h, cx + 7, cy + flap, 4, 1, dark);
-    fill_ellipse(fb, w, h, cx + 5, cy + flap - 1, 2, 1, body);
-    fill_rect(fb, w, h, cx - 3, cy - 4, 2, 2, OUTLINE);
-    fill_rect(fb, w, h, cx + 1, cy - 4, 2, 2, OUTLINE);
-    fill_ellipse(fb, w, h, cx, cy, 4, 3, OUTLINE);
-    fill_ellipse(fb, w, h, cx, cy, 3, 2, body);
-    blend_ellipse(fb, w, h, cx - 1, cy - 1, 2, 1, light, 0.7);
-    fill_rect(fb, w, h, cx - 2, cy - 1, 1, 1, GOLD_BRIGHT);
-    fill_rect(fb, w, h, cx + 1, cy - 1, 1, 1, GOLD_BRIGHT);
+    s_ellipse(fb, w, h, cx, cy, scale, -7, -flap, 5, 2, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, -7, -flap, 4, 1, dark);
+    s_ellipse(fb, w, h, cx, cy, scale, -5, -flap - 1, 2, 1, body);
+    s_ellipse(fb, w, h, cx, cy, scale, 7, flap, 5, 2, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 7, flap, 4, 1, dark);
+    s_ellipse(fb, w, h, cx, cy, scale, 5, flap - 1, 2, 1, body);
+    s_rect(fb, w, h, cx, cy, scale, -3, -4, 2, 2, OUTLINE);
+    s_rect(fb, w, h, cx, cy, scale, 1, -4, 2, 2, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, 4, 3, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, 3, 2, body);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -1, -1, 2, 1, light, 0.7);
+    s_rect(fb, w, h, cx, cy, scale, -2, -1, 1, 1, GOLD_BRIGHT);
+    s_rect(fb, w, h, cx, cy, scale, 1, -1, 1, 1, GOLD_BRIGHT);
 }
 
-fn draw_wisp(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, phase: f64, flash: bool) {
+fn draw_wisp(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    time: f64,
+    phase: f64,
+    flash: bool,
+    scale: f64,
+) {
     let pulse = (time * 4.0 + phase).sin() * 0.5 + 0.5;
     let grx = (12.0 + 2.0 * pulse).round() as i32;
     let gry = (6.0 + pulse).round() as i32;
-    blend_ellipse(fb, w, h, cx, cy, grx, gry, LAVENDER, 0.10 + 0.05 * pulse);
-    blend_ellipse(fb, w, h, cx, cy, 7, 3, PINK, 0.14);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 0, grx, gry, LAVENDER, 0.10 + 0.05 * pulse);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 0, 7, 3, PINK, 0.14);
     let dark = if flash { CREAM } else { LAVENDER };
     let light = if flash { WHITE } else { WISP_CORE };
-    fill_ellipse(fb, w, h, cx, cy, 4, 3, OUTLINE);
-    fill_ellipse(fb, w, h, cx, cy, 3, 2, dark);
-    fill_ellipse(fb, w, h, cx, cy - 1, 2, 1, light);
-    fill_rect(fb, w, h, cx - 2, cy, 1, 1, EYE);
-    fill_rect(fb, w, h, cx + 1, cy, 1, 1, EYE);
-    blend_ellipse(fb, w, h, cx - 2, cy + 1, 1, 1, BLUSH, 0.7);
-    blend_ellipse(fb, w, h, cx + 2, cy + 1, 1, 1, BLUSH, 0.7);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, 4, 3, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 0, 3, 2, dark);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, -1, 2, 1, light);
+    s_rect(fb, w, h, cx, cy, scale, -2, 0, 1, 1, EYE);
+    s_rect(fb, w, h, cx, cy, scale, 1, 0, 1, 1, EYE);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -2, 1, 1, 1, BLUSH, 0.7);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 2, 1, 1, 1, BLUSH, 0.7);
     let angle = time * 3.0 + phase;
     let ox = (angle.cos() * 10.0).round() as i32;
     let oy = (angle.sin() * 5.0).round() as i32;
-    blend_ellipse(fb, w, h, cx + ox, cy + oy, 3, 1, PINK, 0.35);
-    plot(fb, w, h, cx + ox, cy + oy, WHITE);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, ox, oy, 3, 1, PINK, 0.35);
+    s_plot(fb, w, h, cx, cy, scale, ox, oy, WHITE);
 }
 
 fn draw_pickup(
@@ -1168,76 +1404,87 @@ fn draw_pickup(
     kind: usize,
     time: f64,
     phase: f64,
+    scale: f64,
 ) {
     let pulse = (time * 5.0 + phase).sin() * 0.5 + 0.5;
     let color = if kind == 0 { GOLD } else { PINK };
     let bright = if kind == 0 { GOLD_BRIGHT } else { CORAL };
     let grx = (8.0 + 2.0 * pulse).round() as i32;
     let gry = (4.0 + pulse).round() as i32;
-    blend_ellipse(fb, w, h, cx, cy, grx, gry, color, 0.2);
-    blend_ellipse(fb, w, h, cx, cy + 4, 5, 1, SHADOW, 0.3);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 0, grx, gry, color, 0.2);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 4, 5, 1, SHADOW, 0.3);
     if kind == 0 {
-        fill_diamond(fb, w, h, cx, cy, 5, 3, OUTLINE);
-        fill_diamond(fb, w, h, cx, cy, 4, 2, color);
-        fill_rect(fb, w, h, cx - 2, cy - 1, 2, 1, WHITE);
-        plot(fb, w, h, cx + 2, cy + 1, bright);
+        s_diamond(fb, w, h, cx, cy, scale, 0, 0, 5, 3, OUTLINE);
+        s_diamond(fb, w, h, cx, cy, scale, 0, 0, 4, 2, color);
+        s_rect(fb, w, h, cx, cy, scale, -2, -1, 2, 1, WHITE);
+        s_plot(fb, w, h, cx, cy, scale, 2, 1, bright);
     } else {
-        fill_ellipse(fb, w, h, cx - 2, cy - 1, 2, 2, OUTLINE);
-        fill_ellipse(fb, w, h, cx + 2, cy - 1, 2, 2, OUTLINE);
-        fill_diamond(fb, w, h, cx, cy + 1, 4, 2, OUTLINE);
-        fill_ellipse(fb, w, h, cx - 2, cy - 1, 1, 1, color);
-        fill_ellipse(fb, w, h, cx + 2, cy - 1, 1, 1, color);
-        fill_diamond(fb, w, h, cx, cy + 1, 3, 2, color);
-        plot(fb, w, h, cx - 2, cy - 2, WHITE);
+        s_ellipse(fb, w, h, cx, cy, scale, -2, -1, 2, 2, OUTLINE);
+        s_ellipse(fb, w, h, cx, cy, scale, 2, -1, 2, 2, OUTLINE);
+        s_diamond(fb, w, h, cx, cy, scale, 0, 1, 4, 2, OUTLINE);
+        s_ellipse(fb, w, h, cx, cy, scale, -2, -1, 1, 1, color);
+        s_ellipse(fb, w, h, cx, cy, scale, 2, -1, 1, 1, color);
+        s_diamond(fb, w, h, cx, cy, scale, 0, 1, 3, 2, color);
+        s_plot(fb, w, h, cx, cy, scale, -2, -2, WHITE);
     }
     let sx = (time * 2.2 + phase).sin();
     if sx > 0.4 {
-        plot(fb, w, h, cx + 6, cy - 4, WHITE);
-        plot(fb, w, h, cx + 5, cy - 4, bright);
-        plot(fb, w, h, cx + 7, cy - 4, bright);
-        plot(fb, w, h, cx + 6, cy - 5, bright);
-        plot(fb, w, h, cx + 6, cy - 3, bright);
+        s_plot(fb, w, h, cx, cy, scale, 6, -4, WHITE);
+        s_plot(fb, w, h, cx, cy, scale, 5, -4, bright);
+        s_plot(fb, w, h, cx, cy, scale, 7, -4, bright);
+        s_plot(fb, w, h, cx, cy, scale, 6, -5, bright);
+        s_plot(fb, w, h, cx, cy, scale, 6, -3, bright);
     }
 }
 
-fn draw_hero(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, flash: bool, ring: bool) {
-    blend_ellipse(fb, w, h, cx, cy + 7, 11, 2, SHADOW, 0.42);
+fn draw_hero(
+    fb: &mut Vec<Rgb>,
+    w: i32,
+    h: i32,
+    cx: i32,
+    cy: i32,
+    time: f64,
+    flash: bool,
+    ring: bool,
+    scale: f64,
+) {
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 0, 7, 11, 2, SHADOW, 0.42);
     let tunic = if flash { WHITE } else { TUNIC };
     let gold = if flash { WHITE } else { GOLD };
     let gold_hi = if flash { WHITE } else { GOLD_BRIGHT };
     let skin = if flash { WHITE } else { SKIN };
     // Cloak / tunic.
-    fill_ellipse(fb, w, h, cx, cy + 4, 11, 5, OUTLINE);
-    fill_ellipse(fb, w, h, cx, cy + 4, 10, 4, tunic);
-    fill_ellipse(fb, w, h, cx, cy + 5, 8, 3, tunic.shade(0.78));
-    fill_rect(fb, w, h, cx - 2, cy + 3, 4, 1, GOLD_DARK);
-    fill_rect(fb, w, h, cx - 1, cy + 4, 2, 1, GOLD);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 4, 11, 5, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 4, 10, 4, tunic);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 5, 8, 3, tunic.shade(0.78));
+    s_rect(fb, w, h, cx, cy, scale, -2, 3, 4, 1, GOLD_DARK);
+    s_rect(fb, w, h, cx, cy, scale, -1, 4, 2, 1, GOLD);
     // Ears.
-    fill_ellipse(fb, w, h, cx - 7, cy - 6, 4, 3, OUTLINE);
-    fill_ellipse(fb, w, h, cx - 7, cy - 6, 3, 2, gold);
-    plot(fb, w, h, cx - 7, cy - 6, BLUSH);
-    fill_ellipse(fb, w, h, cx + 7, cy - 6, 4, 3, OUTLINE);
-    fill_ellipse(fb, w, h, cx + 7, cy - 6, 3, 2, gold);
-    plot(fb, w, h, cx + 7, cy - 6, BLUSH);
+    s_ellipse(fb, w, h, cx, cy, scale, -7, -6, 4, 3, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, -7, -6, 3, 2, gold);
+    s_plot(fb, w, h, cx, cy, scale, -7, -6, BLUSH);
+    s_ellipse(fb, w, h, cx, cy, scale, 7, -6, 4, 3, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 7, -6, 3, 2, gold);
+    s_plot(fb, w, h, cx, cy, scale, 7, -6, BLUSH);
     // Head and face.
-    fill_ellipse(fb, w, h, cx, cy - 1, 11, 6, OUTLINE);
-    fill_ellipse(fb, w, h, cx, cy - 1, 10, 5, gold);
-    blend_ellipse(fb, w, h, cx - 3, cy - 3, 6, 2, gold_hi, 0.72);
-    fill_ellipse(fb, w, h, cx, cy + 1, 6, 3, skin);
-    fill_rect(fb, w, h, cx - 4, cy - 1, 2, 2, EYE);
-    fill_rect(fb, w, h, cx + 2, cy - 1, 2, 2, EYE);
-    plot(fb, w, h, cx - 4, cy - 1, WHITE);
-    plot(fb, w, h, cx + 2, cy - 1, WHITE);
-    blend_ellipse(fb, w, h, cx - 5, cy + 2, 2, 1, BLUSH, 0.75);
-    blend_ellipse(fb, w, h, cx + 5, cy + 2, 2, 1, BLUSH, 0.75);
-    fill_rect(fb, w, h, cx - 1, cy + 2, 2, 1, MOUTH);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, -1, 11, 6, OUTLINE);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, -1, 10, 5, gold);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -3, -3, 6, 2, gold_hi, 0.72);
+    s_ellipse(fb, w, h, cx, cy, scale, 0, 1, 6, 3, skin);
+    s_rect(fb, w, h, cx, cy, scale, -4, -1, 2, 2, EYE);
+    s_rect(fb, w, h, cx, cy, scale, 2, -1, 2, 2, EYE);
+    s_plot(fb, w, h, cx, cy, scale, -4, -1, WHITE);
+    s_plot(fb, w, h, cx, cy, scale, 2, -1, WHITE);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, -5, 2, 2, 1, BLUSH, 0.75);
+    s_blend_ellipse(fb, w, h, cx, cy, scale, 5, 2, 2, 1, BLUSH, 0.75);
+    s_rect(fb, w, h, cx, cy, scale, -1, 2, 2, 1, MOUTH);
     // Little crown.
-    fill_rect(fb, w, h, cx - 5, cy - 9, 11, 2, OUTLINE);
-    fill_rect(fb, w, h, cx - 4, cy - 10, 3, 2, GOLD_DARK);
-    fill_rect(fb, w, h, cx - 1, cy - 11, 3, 3, GOLD);
-    fill_rect(fb, w, h, cx + 2, cy - 10, 3, 2, GOLD_DARK);
-    fill_rect(fb, w, h, cx - 4, cy - 9, 9, 1, gold);
-    plot(fb, w, h, cx, cy - 10, PINK);
+    s_rect(fb, w, h, cx, cy, scale, -5, -9, 11, 2, OUTLINE);
+    s_rect(fb, w, h, cx, cy, scale, -4, -10, 3, 2, GOLD_DARK);
+    s_rect(fb, w, h, cx, cy, scale, -1, -11, 3, 3, GOLD);
+    s_rect(fb, w, h, cx, cy, scale, 2, -10, 3, 2, GOLD_DARK);
+    s_rect(fb, w, h, cx, cy, scale, -4, -9, 9, 1, gold);
+    s_plot(fb, w, h, cx, cy, scale, 0, -10, PINK);
     // Orbiting focus sparkles.
     if ring {
         let rot = time * 1.4;
@@ -1248,16 +1495,16 @@ fn draw_hero(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, fla
             let oy = (a.sin() * 8.0).round() as i32;
             let c = if i % 2 == 0 { GOLD_BRIGHT } else { PINK };
             if i % 2 == 0 {
-                blend_ellipse(fb, w, h, cx + ox, cy + oy, 3, 1, c, 0.3);
+                s_blend_ellipse(fb, w, h, cx, cy, scale, ox, oy, 3, 1, c, 0.3);
             }
-            plot(fb, w, h, cx + ox, cy + oy, WHITE);
-            plot(fb, w, h, cx + ox - 1, cy + oy, c);
-            plot(fb, w, h, cx + ox + 1, cy + oy, c);
+            s_plot(fb, w, h, cx, cy, scale, ox, oy, WHITE);
+            s_plot(fb, w, h, cx, cy, scale, ox - 1, oy, c);
+            s_plot(fb, w, h, cx, cy, scale, ox + 1, oy, c);
         }
     }
 }
 
-fn draw_blades(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, cx: i32, cy: i32) {
+fn draw_blades(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, cx: i32, cy: i32, scale: f64) {
     let orbit_x = 5.1 * VIEW_SCALE * 2.0;
     let orbit_y = 5.1 * VIEW_SCALE;
     let blade_count = g.blade_count.max(1);
@@ -1266,56 +1513,56 @@ fn draw_blades(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, cx: i32, cy: i32) {
             let a = g.time * 4.3
                 + blade_index as f64 * 6.283185307 / blade_count as f64
                 - trail as f64 * 0.16;
-            let bx = (cx as f64 + a.cos() * orbit_x).round() as i32;
-            let by = (cy as f64 + a.sin() * orbit_y).round() as i32;
+            let dx = (a.cos() * orbit_x).round() as i32;
+            let dy = (a.sin() * orbit_y).round() as i32;
             if trail > 0 {
-                blend_ellipse(fb, w, h, bx, by, 5 - trail, 2, GOLD, 0.16);
+                s_blend_ellipse(fb, w, h, cx, cy, scale, dx, dy, 5 - trail, 2, GOLD, 0.16);
                 continue;
             }
-            blend_ellipse(fb, w, h, bx, by, 8, 4, GOLD, 0.28);
-            fill_ellipse(fb, w, h, bx, by, 4, 2, GOLD_DARK);
-            fill_ellipse(fb, w, h, bx, by, 3, 2, GOLD);
-            fill_ellipse(fb, w, h, bx, by, 2, 1, GOLD_BRIGHT);
-            fill_rect(fb, w, h, bx - 1, by, 3, 1, WHITE);
-            fill_rect(fb, w, h, bx, by - 2, 1, 5, GOLD_BRIGHT);
-            plot(fb, w, h, bx, by, WHITE);
+            s_blend_ellipse(fb, w, h, cx, cy, scale, dx, dy, 8, 4, GOLD, 0.28);
+            s_ellipse(fb, w, h, cx, cy, scale, dx, dy, 4, 2, GOLD_DARK);
+            s_ellipse(fb, w, h, cx, cy, scale, dx, dy, 3, 2, GOLD);
+            s_ellipse(fb, w, h, cx, cy, scale, dx, dy, 2, 1, GOLD_BRIGHT);
+            s_rect(fb, w, h, cx, cy, scale, dx - 1, dy, 3, 1, WHITE);
+            s_rect(fb, w, h, cx, cy, scale, dx, dy - 2, 1, 5, GOLD_BRIGHT);
+            s_plot(fb, w, h, cx, cy, scale, dx, dy, WHITE);
         }
     }
 }
 
-fn draw_bolts(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game) {
+fn draw_bolts(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, scale: f64) {
     for b in &g.bolts {
         for k in 0..4 {
             let back = k as f64 * 0.014;
             let sx = world_fx(g, b.x - b.vx * back, w).round() as i32;
             let sy = world_fy(g, b.y - b.vy * back, h).round() as i32;
             let amount = 0.42 - k as f64 * 0.09;
-            blend_ellipse(fb, w, h, sx, sy, 5 - k, 2, MINT, amount.max(0.08));
+            s_blend_ellipse(fb, w, h, sx, sy, scale, 0, 0, 5 - k, 2, MINT, amount.max(0.08));
             if k >= 2 {
-                plot(fb, w, h, sx, sy, SKY);
+                s_plot(fb, w, h, sx, sy, scale, 0, 0, SKY);
             }
         }
         let sx = world_fx(g, b.x, w).round() as i32;
         let sy = world_fy(g, b.y, h).round() as i32;
-        blend_ellipse(fb, w, h, sx, sy, 7, 3, SKY, 0.32);
-        fill_ellipse(fb, w, h, sx, sy, 4, 2, MINT);
-        fill_ellipse(fb, w, h, sx, sy, 2, 1, CREAM);
-        plot(fb, w, h, sx, sy, WHITE);
-        fill_rect(fb, w, h, sx - 1, sy, 3, 1, WHITE);
+        s_blend_ellipse(fb, w, h, sx, sy, scale, 0, 0, 7, 3, SKY, 0.32);
+        s_ellipse(fb, w, h, sx, sy, scale, 0, 0, 4, 2, MINT);
+        s_ellipse(fb, w, h, sx, sy, scale, 0, 0, 2, 1, CREAM);
+        s_plot(fb, w, h, sx, sy, scale, 0, 0, WHITE);
+        s_rect(fb, w, h, sx, sy, scale, -1, 0, 3, 1, WHITE);
     }
 }
 
-fn draw_move_target(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, sx: i32, sy: i32) {
+fn draw_move_target(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, sx: i32, sy: i32, scale: f64) {
     let pulse = (g.time * 6.0).sin() * 0.5 + 0.5;
     let rx = (8.0 + 2.0 * pulse).round() as i32;
     let ry = (4.0 + pulse).round() as i32;
-    blend_ellipse(fb, w, h, sx, sy, rx + 3, ry + 2, GOLD, 0.14);
-    fill_diamond(fb, w, h, sx, sy, rx, ry, GOLD_DARK);
-    fill_diamond(fb, w, h, sx, sy, rx - 2, ry - 1, PAPER);
-    fill_diamond(fb, w, h, sx, sy, 2, 1, GOLD);
-    plot(fb, w, h, sx, sy, PINK);
-    fill_rect(fb, w, h, sx - 1, sy, 3, 1, PINK);
-    fill_rect(fb, w, h, sx, sy - 1, 1, 3, PINK);
+    s_blend_ellipse(fb, w, h, sx, sy, scale, 0, 0, rx + 3, ry + 2, GOLD, 0.14);
+    s_diamond(fb, w, h, sx, sy, scale, 0, 0, rx, ry, GOLD_DARK);
+    s_diamond(fb, w, h, sx, sy, scale, 0, 0, rx - 2, ry - 1, PAPER);
+    s_diamond(fb, w, h, sx, sy, scale, 0, 0, 2, 1, GOLD);
+    s_plot(fb, w, h, sx, sy, scale, 0, 0, PINK);
+    s_rect(fb, w, h, sx, sy, scale, -1, 0, 3, 1, PINK);
+    s_rect(fb, w, h, sx, sy, scale, 0, -1, 1, 3, PINK);
 }
 
 fn view_zoom(fb_w: i32, fb_h: i32) -> f64 {
@@ -1342,29 +1589,39 @@ fn render_world(g: &Game, cols: usize, scene_rows: usize) -> Vec<Rgb> {
     let zoom = view_zoom(out_w, out_h);
     let w = ((out_w as f64 * zoom).round() as i32).max(out_w);
     let h = ((out_h as f64 * zoom).round() as i32).max(out_h);
+    let art_scale = ((w as f64 / 200.0).min(h as f64 / 44.0)).clamp(1.0, 3.5);
     let mut fb = vec![Rgb::default(); (w as usize) * (h as usize)];
     let cx = w as f64 * 0.5;
     let cy = h as f64 * 0.5;
+    let world_w = w as f64 / VIEW_SCALE_X;
+    let world_h = h as f64 / VIEW_SCALE;
+    let cache = BiomeSiteCache::build(
+        g.seed,
+        g.hx - world_w * 0.5,
+        g.hy - world_h * 0.5,
+        world_w,
+        world_h,
+    );
     // Infinite 8-biome terrain, sampled at full quadrant subpixel resolution.
     for y in 0..h {
         let wy = g.hy + (y as f64 - cy) / VIEW_SCALE;
         for x in 0..w {
             let wx = g.hx + (x as f64 - cx) / VIEW_SCALE_X;
-            fb[y as usize * w as usize + x as usize] = terrain_color(g.seed, wx, wy);
+            fb[y as usize * w as usize + x as usize] = terrain_color_cached(&cache, wx, wy);
         }
     }
-    draw_biome_decor(&mut fb, w, h, g);
+    draw_biome_decor(&mut fb, w, h, g, art_scale);
 
     if let Some((tx, ty)) = g.move_target {
         let sx = world_fx(g, tx, w).round() as i32;
         let sy = world_fy(g, ty, h).round() as i32;
-        draw_move_target(&mut fb, w, h, g, sx, sy);
+        draw_move_target(&mut fb, w, h, g, sx, sy, art_scale);
     }
 
     for (index, p) in g.pickups.iter().enumerate() {
         let cx_p = world_fx(g, p.x, w).round() as i32;
         let cy_p = world_fy(g, p.y, h).round() as i32;
-        draw_pickup(&mut fb, w, h, cx_p, cy_p, p.kind, g.time, index as f64 * 1.4);
+        draw_pickup(&mut fb, w, h, cx_p, cy_p, p.kind, g.time, index as f64 * 1.4, art_scale);
     }
 
     for (index, e) in g.enemies.iter().enumerate() {
@@ -1373,33 +1630,33 @@ fn render_world(g: &Game, cols: usize, scene_rows: usize) -> Vec<Rgb> {
         let phase = index as f64 * 1.7;
         let flash = e.flash > 0.0;
         match e.kind {
-            0 => draw_slime(&mut fb, w, h, sx, sy, g.time, phase, flash),
-            1 => draw_bat(&mut fb, w, h, sx, sy, g.time, phase, flash),
-            _ => draw_wisp(&mut fb, w, h, sx, sy, g.time, phase, flash),
+            0 => draw_slime(&mut fb, w, h, sx, sy, g.time, phase, flash, art_scale),
+            1 => draw_bat(&mut fb, w, h, sx, sy, g.time, phase, flash, art_scale),
+            _ => draw_wisp(&mut fb, w, h, sx, sy, g.time, phase, flash, art_scale),
         }
         if e.hp < e.max_hp && e.hp > 0.0 {
             let ratio = clamp(e.hp / e.max_hp, 0.0, 1.0);
             let pips = (ratio * 4.0).ceil() as i32;
             for pip in 0..pips {
-                fill_rect(&mut fb, w, h, sx - 6 + pip * 3, sy - 12, 2, 1, GOLD_BRIGHT);
+                s_rect(&mut fb, w, h, sx, sy, art_scale, -6 + pip * 3, -12, 2, 1, GOLD_BRIGHT);
             }
         }
     }
 
-    draw_hero(&mut fb, w, h, cx.round() as i32, cy.round() as i32, g.time, g.flash > 0.0, true);
-    draw_blades(&mut fb, w, h, g, cx.round() as i32, cy.round() as i32);
-    draw_bolts(&mut fb, w, h, g);
+    draw_hero(&mut fb, w, h, cx.round() as i32, cy.round() as i32, g.time, g.flash > 0.0, true, art_scale);
+    draw_blades(&mut fb, w, h, g, cx.round() as i32, cy.round() as i32, art_scale);
+    draw_bolts(&mut fb, w, h, g, art_scale);
 
     for p in &g.particles {
         let sx = world_fx(g, p.x, w).round() as i32;
         let sy = world_fy(g, p.y, h).round() as i32;
         let color = particle_color(p.color);
         let fade = clamp(p.life * 2.5, 0.15, 0.85);
-        blend_ellipse(&mut fb, w, h, sx, sy, 3, 2, color, fade * 0.55);
-        plot(&mut fb, w, h, sx, sy, color.lerp(WHITE, 0.45));
+        s_blend_ellipse(&mut fb, w, h, sx, sy, art_scale, 0, 0, 3, 2, color, fade * 0.55);
+        s_plot(&mut fb, w, h, sx, sy, art_scale, 0, 0, color.lerp(WHITE, 0.45));
         if p.life > 0.2 {
-            plot(&mut fb, w, h, sx - 1, sy, color);
-            plot(&mut fb, w, h, sx + 1, sy, color);
+            s_plot(&mut fb, w, h, sx, sy, art_scale, -1, 0, color);
+            s_plot(&mut fb, w, h, sx, sy, art_scale, 1, 0, color);
         }
     }
     if w != out_w || h != out_h {
@@ -1418,50 +1675,49 @@ fn color_error(a: Rgb, b: Rgb) -> i32 {
     dr * dr + dg * dg + db * db
 }
 
+fn average_color(pixels: [Rgb; 4], mask: u8, inside: bool) -> Rgb {
+    let mut r = 0i32;
+    let mut g = 0i32;
+    let mut b = 0i32;
+    let mut count = 0i32;
+    for index in 0..4 {
+        let is_in = (mask & (1 << index)) != 0;
+        if is_in == inside {
+            r += pixels[index].r as i32;
+            g += pixels[index].g as i32;
+            b += pixels[index].b as i32;
+            count += 1;
+        }
+    }
+    let c = count.max(1);
+    Rgb {
+        r: (r / c) as u8,
+        g: (g / c) as u8,
+        b: (b / c) as u8,
+    }
+}
+
 fn best_partition(pixels: [Rgb; 4]) -> (u8, Rgb, Rgb) {
     if pixels[0] == pixels[1] && pixels[1] == pixels[2] && pixels[2] == pixels[3] {
         return (0, pixels[0], pixels[0]);
     }
-    let mut best_mask = 15u8;
+    let mut best_mask = 1u8;
     let mut best_fg = pixels[0];
     let mut best_bg = pixels[0];
     let mut best_error = i32::MAX;
-    for fg_index in 0..4 {
-        for bg_index in 0..4 {
-            let fg = pixels[fg_index];
-            let bg = pixels[bg_index];
-            if fg_index == bg_index || fg == bg {
-                continue;
-            }
-            let mut mask = 0u8;
-            let mut error = 0i32;
-            for index in 0..4 {
-                let fg_error = color_error(pixels[index], fg);
-                let bg_error = color_error(pixels[index], bg);
-                if fg_error <= bg_error {
-                    mask |= 1 << index;
-                    error += fg_error;
-                } else {
-                    error += bg_error;
-                }
-            }
-            if error >= best_error {
-                continue;
-            }
+    for mask in 1..=7u8 {
+        let fg = average_color(pixels, mask, true);
+        let bg = average_color(pixels, mask, false);
+        let mut error = 0i32;
+        for index in 0..4 {
+            let target = if (mask & (1 << index)) != 0 { fg } else { bg };
+            error += color_error(pixels[index], target);
+        }
+        if error < best_error {
             best_error = error;
-            if mask == 0 {
-                best_mask = 0;
-                best_fg = bg;
-                best_bg = bg;
-            } else if mask == 15 {
-                best_mask = 0;
-                best_fg = fg;
-                best_bg = fg;
-            } else {
-                best_mask = mask;
-                best_fg = fg;
-                best_bg = bg;
-            }
+            best_mask = mask;
+            best_fg = fg;
+            best_bg = bg;
         }
     }
     (best_mask, best_fg, best_bg)
@@ -1534,6 +1790,20 @@ fn draw_box_border(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, edge: Rg
     }
 }
 
+fn quantize_channel(value: u8) -> u8 {
+    let step = 2u32;
+    let q = ((value as u32 + 1) & !(step - 1)).min(255);
+    q as u8
+}
+
+fn quantize_color(color: Rgb) -> Rgb {
+    Rgb {
+        r: quantize_channel(color.r),
+        g: quantize_channel(color.g),
+        b: quantize_channel(color.b),
+    }
+}
+
 fn blit_pixels(
     canvas: &mut Canvas,
     fb: &[Rgb],
@@ -1555,8 +1825,11 @@ fn blit_pixels(
             ];
             let (mask, fg, bg) = best_partition(pixels);
             if fg == bg {
+                let bg = quantize_color(bg);
                 canvas.put_colored(cell_x + cx, cell_y + cy, ' ', Color::Reset, bg.color(), false);
             } else {
+                let fg = quantize_color(fg);
+                let bg = quantize_color(bg);
                 canvas.put_colored(
                     cell_x + cx,
                     cell_y + cy,
@@ -2268,7 +2541,7 @@ fn render_camp_scene(time: f64) -> Vec<Rgb> {
         plot(&mut fb, w, h, fx, fy, CREAM);
     }
     // Hero by the fire.
-    draw_hero(&mut fb, w, h, 37, 13, time + 1.2, false, false);
+    draw_hero(&mut fb, w, h, 37, 13, time + 1.2, false, false, 1.0);
     // A few ground flowers.
     for (fx, fy, c) in [(8, 18, PINK), (23, 20, GOLD_BRIGHT), (29, 19, MINT)] {
         plot(&mut fb, w, h, fx, fy, c);
@@ -2346,6 +2619,47 @@ fn render_result_background(win: bool, time: f64, w: i32, h: i32) -> Vec<Rgb> {
 
 // ── Screen renderers (truecolor quadrant cells) ─────────────────────────────
 
+fn scale_image(src: &[Rgb], sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<Rgb> {
+    if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
+        return Vec::new();
+    }
+    let mut out = vec![Rgb::default(); (dw as usize) * (dh as usize)];
+    for y in 0..dh {
+        let sy = ((y as f64 + 0.5) * sh as f64 / dh as f64).floor() as i32;
+        let sy = sy.clamp(0, sh - 1) as usize;
+        for x in 0..dw {
+            let sx = ((x as f64 + 0.5) * sw as f64 / dw as f64).floor() as i32;
+            let sx = sx.clamp(0, sw - 1) as usize;
+            out[y as usize * dw as usize + x as usize] = src[sy * sw as usize + sx];
+        }
+    }
+    out
+}
+
+fn draw_fitted_image(
+    canvas: &mut Canvas,
+    src: &[Rgb],
+    src_cells_w: i32,
+    src_cells_h: i32,
+    cell_x: i32,
+    cell_y: i32,
+    cells_w: i32,
+    cells_h: i32,
+) {
+    if src_cells_w <= 0 || src_cells_h <= 0 || cells_w <= 0 || cells_h <= 0 {
+        return;
+    }
+    let scale = (cells_w as f64 / src_cells_w as f64)
+        .min(cells_h as f64 / src_cells_h as f64)
+        .max(0.1);
+    let tw = ((src_cells_w as f64 * scale).round() as i32).max(1);
+    let th = ((src_cells_h as f64 * scale).round() as i32).max(1);
+    let scaled = scale_image(src, src_cells_w * 2, src_cells_h * 2, tw * 2, th * 2);
+    let ox = cell_x + (cells_w - tw) / 2;
+    let oy = cell_y + (cells_h - th) / 2;
+    blit_pixels(canvas, &scaled, (tw * 2) as usize, ox, oy, tw, th);
+}
+
 fn render_item_icon(item: &Item) -> Vec<Rgb> {
     let w = 10i32;
     let h = 6i32;
@@ -2418,41 +2732,54 @@ fn render_item_icon(item: &Item) -> Vec<Rgb> {
     fb
 }
 
-fn draw_depot_slot_full(canvas: &mut Canvas, app: &App, slot: usize) {
+fn draw_depot_slot_full(
+    canvas: &mut Canvas,
+    app: &App,
+    slot: usize,
+    grid_x: i32,
+    grid_top: i32,
+    slot_w: i32,
+    slot_h: i32,
+) {
     let col = (slot % DEPOT_COLS) as i32;
     let row = (slot / DEPOT_COLS) as i32;
-    let x = 3 + col * 14;
-    let y = 4 + row * 6;
+    let x = grid_x + col * (slot_w + 1);
+    let y = grid_top + row * (slot_h + 1);
     let selected = slot == app.depot_cursor;
     let bg = if selected {
         Rgb::hex(0x241B45)
     } else {
         Rgb::hex(0x130F27)
     };
-    canvas.fill(x, y, 13, 5, ' ', style_rgb(INK, bg, false));
-    draw_box_border(canvas, x, y, 13, 5, if selected { GOLD } else { BORDER }, bg);
+    canvas.fill(x, y, slot_w, slot_h, ' ', style_rgb(INK, bg, false));
+    draw_box_border(canvas, x, y, slot_w, slot_h, if selected { GOLD } else { BORDER }, bg);
     if let Some(item) = app.depot[slot] {
         let icon = render_item_icon(&item);
-        blit_pixels(canvas, &icon, 10, x + 4, y + 1, 5, 3);
+        let avail_w = (slot_w - 6).max(1);
+        let avail_h = (slot_h - 2).max(1);
+        draw_fitted_image(canvas, &icon, 5, 3, x + 3, y + 1, avail_w, avail_h);
         print_at(canvas, x + 1, y + 1, item.rarity_marker(), item.rarity_color(), bg, true);
         if item.worn {
-            print_at(canvas, x + 10, y + 1, "♥", GOLD, bg, true);
+            print_at(canvas, x + slot_w - 2, y + 1, "♥", GOLD, bg, true);
         }
         if app.depot_held == Some(slot) {
-            print_at(canvas, x + 1, y + 3, "◆", PINK, bg, true);
+            print_at(canvas, x + 1, y + slot_h - 2, "◆", PINK, bg, true);
         }
     }
 }
 
-fn draw_depot_detail_full(canvas: &mut Canvas, app: &App) {
-    let x = 61;
-    let y = 4;
-    let width = (canvas.width() as i32 - 63).max(29);
-    let height = (canvas.height() as i32 - 7).max(15);
+fn draw_depot_detail_full(
+    canvas: &mut Canvas,
+    app: &App,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
     canvas.fill(x + 1, y + 1, width - 2, height - 2, ' ', style_rgb(INK, SURFACE, false));
     draw_box_border(canvas, x, y, width, height, BORDER, BG);
     print_at(canvas, x + 2, y + 1, "GEAR DETAIL", GOLD, SURFACE, true);
-    let inner = width - 4;
+    let inner = (width - 4).max(1);
     if let Some(item) = app.depot[app.depot_cursor] {
         print_at(
             canvas,
@@ -2503,12 +2830,23 @@ fn draw_depot_detail_full(canvas: &mut Canvas, app: &App) {
         } else {
             print_at(canvas, x + 2, y + 12, "Not worn — press E to equip.", DIM, SURFACE, false);
         }
+        if height >= 22 {
+            print_at(
+                canvas,
+                x + 2,
+                y + 15,
+                &clip_chars("Arrange worn gear to shape the next Delve.", inner as usize),
+                DIM,
+                SURFACE,
+                false,
+            );
+        }
     } else {
         print_at(canvas, x + 2, y + 3, "Empty cubby.", MUTED, SURFACE, false);
         print_at(canvas, x + 2, y + 5, "Clear Delves to earn loot.", DIM, SURFACE, false);
     }
     if let Some(source) = app.depot_held {
-        let row = (y + height - 3).min(y + 14);
+        let row = (y + height - 3).max(y + 14);
         print_at(
             canvas,
             x + 2,
@@ -2645,10 +2983,18 @@ fn draw_depot(canvas: &mut Canvas, app: &App) {
         BG,
         false,
     );
+    let grid_x = 3;
+    let grid_top = 4;
+    let grid_w = ((wc as f64 * 0.55).round() as i32).max(43);
+    let grid_h = (hc - grid_top - 3).max(9);
+    let slot_w = ((grid_w - 3) / DEPOT_COLS as i32).max(8);
+    let slot_h = ((grid_h - 2) / DEPOT_ROWS as i32).max(3);
     for slot in 0..DEPOT_SLOTS {
-        draw_depot_slot_full(canvas, app, slot);
+        draw_depot_slot_full(canvas, app, slot, grid_x, grid_top, slot_w, slot_h);
     }
-    draw_depot_detail_full(canvas, app);
+    let detail_x = grid_x + grid_w + 3;
+    let detail_w = (wc - detail_x - 2).max(24);
+    draw_depot_detail_full(canvas, app, detail_x, grid_top, detail_w, grid_h);
     print_centered(
         canvas,
         0,
@@ -2679,18 +3025,26 @@ fn draw_camp_content(canvas: &mut Canvas, app: &App) {
     let hc = canvas.height() as i32;
     canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
     if wc >= 76 && hc >= 24 {
-        let banner = render_banner(canvas.width(), 4, app.anim_time);
-        blit_pixels(canvas, &banner, canvas.width() * 2, 0, 0, wc, 4);
-        print_centered(canvas, 0, 5, wc, "✦ NIGHTFALL CAMP ✦", GOLD_BRIGHT, BG, true);
+        let banner_rows = if hc >= 34 { 5 } else { 4 };
+        let banner = render_banner(canvas.width(), banner_rows as usize, app.anim_time);
+        blit_pixels(canvas, &banner, canvas.width() * 2, 0, 0, wc, banner_rows);
+        let title_row = banner_rows + 1;
+        print_centered(canvas, 0, title_row, wc, "✦ NIGHTFALL CAMP ✦", GOLD_BRIGHT, BG, true);
+        let panel_y = title_row + 2;
+        let panel_h = (hc - 5 - panel_y + 1).max(11);
+        let left_x = 2;
+        let left_w = ((wc as f64 * 0.32).round() as i32).clamp(28, 46);
         let scene = render_camp_scene(app.anim_time);
-        blit_pixels(canvas, &scene, 60, 3, 8, 30, 11);
-        draw_box_border(canvas, 2, 7, 32, 13, BORDER, BG);
-        let right_x = 36;
-        let right_w = (wc - 38).max(36);
-        canvas.fill(right_x + 1, 8, right_w - 2, 11, ' ', style_rgb(INK, SURFACE, false));
-        draw_box_border(canvas, right_x, 7, right_w, 13, BORDER, BG);
+        canvas.fill(left_x + 1, panel_y + 1, left_w - 2, panel_h - 2, ' ', style_rgb(INK, Rgb::hex(0x0B0820), false));
+        draw_fitted_image(canvas, &scene, 30, 11, left_x + 1, panel_y + 1, left_w - 2, panel_h - 2);
+        draw_box_border(canvas, left_x, panel_y, left_w, panel_h, BORDER, BG);
+        let right_x = left_x + left_w + 2;
+        let right_w = (wc - right_x - 2).max(24);
+        canvas.fill(right_x + 1, panel_y + 1, right_w - 2, panel_h - 2, ' ', style_rgb(INK, SURFACE, false));
+        draw_box_border(canvas, right_x, panel_y, right_w, panel_h, BORDER, BG);
+        let inner_x = right_x + 2;
         let inner = (right_w - 4).max(1) as usize;
-        print_at(canvas, right_x + 2, 8, "CONTROLS", GOLD, SURFACE, true);
+        print_at(canvas, inner_x, panel_y + 1, "CONTROLS", GOLD, SURFACE, true);
         let controls = [
             "Enter / B       Start a Delve run",
             "WASD / Arrows   Move (held keys, diagonals)",
@@ -2702,20 +3056,40 @@ fn draw_camp_content(canvas: &mut Canvas, app: &App) {
             "Q / Ctrl-C      Quit (confirm)",
         ];
         for (index, line) in controls.iter().enumerate() {
+            let row = panel_y + 2 + index as i32;
+            if row <= panel_y + panel_h - 4 {
+                print_at(canvas, inner_x, row, &clip_chars(line, inner), INK, SURFACE, false);
+            }
+        }
+        let extra_top = panel_y + 11;
+        let stats_row = panel_y + panel_h - 3;
+        if stats_row >= extra_top + 2 {
+            print_at(canvas, inner_x, extra_top, "GEAR & LOOT", GOLD, SURFACE, true);
             print_at(
                 canvas,
-                right_x + 2,
-                9 + index as i32,
-                &clip_chars(line, inner),
-                INK,
+                inner_x,
+                extra_top + 1,
+                &clip_chars("  Worn weapons add blades/bolt damage; decor adds HP.", inner),
+                MUTED,
                 SURFACE,
                 false,
             );
+            if stats_row >= extra_top + 3 {
+                print_at(
+                    canvas,
+                    inner_x,
+                    extra_top + 2,
+                    &clip_chars("  Clear Delves for loot; arrange worn gear in the Depot.", inner),
+                    MUTED,
+                    SURFACE,
+                    false,
+                );
+            }
         }
         let stats = format!(" Runs {}  ·  Cleared {}  ·  Weapons auto-fire", app.runs, app.victories);
-        print_at(canvas, right_x + 2, 17, &clip_chars(&stats, inner), GOLD_BRIGHT, SURFACE, false);
+        print_at(canvas, inner_x, stats_row, &clip_chars(&stats, inner), GOLD_BRIGHT, SURFACE, false);
         let message = clip_chars(&format!(" {}", app.message), inner);
-        print_at(canvas, right_x + 2, 18, &message, MUTED, SURFACE, false);
+        print_at(canvas, inner_x, panel_y + panel_h - 2, &message, MUTED, SURFACE, false);
         print_centered(
             canvas,
             0,
@@ -2799,12 +3173,14 @@ fn draw_help(canvas: &mut Canvas, time: f64) {
     let hc = canvas.height() as i32;
     canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
     if wc >= 76 && hc >= 24 {
-        let banner = render_banner(canvas.width(), 4, time);
-        blit_pixels(canvas, &banner, canvas.width() * 2, 0, 0, wc, 4);
-        print_centered(canvas, 0, 5, wc, "✦ TERMPIRE · HELP ✦", GOLD_BRIGHT, BG, true);
-        let panel_x = 8;
-        let panel_y = 7;
-        let panel_w = (wc - 16).max(40);
+        let banner_rows = if hc >= 34 { 5 } else { 4 };
+        let banner = render_banner(canvas.width(), banner_rows as usize, time);
+        blit_pixels(canvas, &banner, canvas.width() * 2, 0, 0, wc, banner_rows);
+        let title_row = banner_rows + 1;
+        print_centered(canvas, 0, title_row, wc, "✦ TERMPIRE · HELP ✦", GOLD_BRIGHT, BG, true);
+        let panel_x = ((wc as f64 * 0.08).round() as i32).clamp(4, 16);
+        let panel_y = title_row + 2;
+        let panel_w = (wc - panel_x * 2).max(40);
         let panel_h = (hc - 2 - panel_y).max(12);
         canvas.fill(panel_x + 1, panel_y + 1, panel_w - 2, panel_h - 2, ' ', style_rgb(INK, SURFACE, false));
         draw_box_border(canvas, panel_x, panel_y, panel_w, panel_h, BORDER, BG);
@@ -2890,20 +3266,23 @@ fn draw_confirm_quit(canvas: &mut Canvas, app: &App) {
     let wc = canvas.width() as i32;
     let hc = canvas.height() as i32;
     draw_camp_content(canvas, app);
-    let modal_w = 56.min(wc - 4).max(24);
-    let modal_h = 9.min(hc - 2).max(5);
+    let modal_w = ((wc as f64 * 0.54).round() as i32).clamp(30, 72).min(wc - 4);
+    let modal_h = ((hc as f64 * 0.38).round() as i32).clamp(7, 11).min(hc - 2);
     let modal_x = (wc - modal_w) / 2;
     let modal_y = (hc - modal_h) / 2;
     canvas.fill(modal_x + 1, modal_y + 1, modal_w - 2, modal_h - 2, ' ', style_rgb(PAPER_INK, PAPER, false));
     draw_box_border(canvas, modal_x, modal_y, modal_w, modal_h, EDGE_PINK, PAPER);
     let inner_x = modal_x + 2;
     let inner_w = (modal_w - 4).max(1);
-    print_centered(canvas, inner_x, modal_y + 2, inner_w, "Quit Termpire-Rattle?", PINK_DARK, PAPER, true);
+    let row_title = modal_y + (modal_h * 25 / 100).max(1);
+    let row_sub = modal_y + (modal_h * 45 / 100).max(1).max(row_title - modal_y + 1);
+    let row_keys = modal_y + (modal_h * 66 / 100).max(1).max(row_sub - modal_y + 1);
+    print_centered(canvas, inner_x, row_title, inner_w, "Quit Termpire-Rattle?", PINK_DARK, PAPER, true);
     if modal_h >= 7 {
         print_centered(
             canvas,
             inner_x,
-            modal_y + 4,
+            row_sub,
             inner_w,
             "The current Delve will be abandoned.",
             PAPER_INK,
@@ -2911,11 +3290,11 @@ fn draw_confirm_quit(canvas: &mut Canvas, app: &App) {
             false,
         );
     }
-    if modal_h >= 9 {
+    if modal_h >= 8 {
         print_centered(
             canvas,
             inner_x,
-            modal_y + 6,
+            row_keys,
             inner_w,
             "Y / Enter quit   N / Esc back",
             PAPER_INK,
@@ -2983,22 +3362,27 @@ fn draw_result(canvas: &mut Canvas, app: &App, time: f64) {
         g.time.min(RUN_SECONDS)
     );
     if wc >= 76 && hc >= 22 {
-        let panel_w = 84.min(wc - 8);
-        let panel_h = 18.min(hc - 4);
+        let panel_w = ((wc as f64 * 0.84).round() as i32).clamp(56, 128).min(wc - 8);
+        let panel_h = ((hc as f64 * 0.75).round() as i32).clamp(12, 34).min(hc - 4);
         let panel_x = (wc - panel_w) / 2;
-        let panel_y = ((hc - panel_h) / 2).max(1);
+        let panel_y = (hc - panel_h) / 2;
         canvas.fill(panel_x + 1, panel_y + 1, panel_w - 2, panel_h - 2, ' ', style_rgb(PAPER_INK, PAPER, false));
         draw_box_border(canvas, panel_x, panel_y, panel_w, panel_h, EDGE_PINK, PAPER);
         let inner_x = panel_x + 1;
         let inner_w = panel_w - 2;
-        print_centered(canvas, inner_x, panel_y + 5, inner_w, title, accent, PAPER, true);
-        print_centered(canvas, inner_x, panel_y + 8, inner_w, subtitle, PAPER_INK, PAPER, false);
-        print_centered(canvas, inner_x, panel_y + 11, inner_w, &stats, PAPER_INK, PAPER, true);
-        print_centered(canvas, inner_x, panel_y + 13, inner_w, &loot_line, GOLD_DARK, PAPER, false);
+        let row_title = panel_y + (panel_h * 28 / 100).max(2);
+        let row_sub = (panel_y + panel_h * 44 / 100).max(row_title + 1);
+        let row_stats = (panel_y + panel_h * 61 / 100).max(row_sub + 1);
+        let row_loot = (panel_y + panel_h * 72 / 100).max(row_stats + 1);
+        let row_tag = (panel_y + panel_h * 83 / 100).max(row_loot + 1).min(panel_y + panel_h - 2);
+        print_centered(canvas, inner_x, row_title, inner_w, title, accent, PAPER, true);
+        print_centered(canvas, inner_x, row_sub, inner_w, subtitle, PAPER_INK, PAPER, false);
+        print_centered(canvas, inner_x, row_stats, inner_w, &stats, PAPER_INK, PAPER, true);
+        print_centered(canvas, inner_x, row_loot, inner_w, &loot_line, GOLD_DARK, PAPER, false);
         print_centered(
             canvas,
             inner_x,
-            panel_y + 15,
+            row_tag,
             inner_w,
             "Termpire-Rattle · HD 2×2 truecolor · pure Rattle",
             DIM,
@@ -3042,7 +3426,12 @@ fn draw_battle(canvas: &mut Canvas, g: &Game, paused: bool) {
     draw_footer(canvas, g, paused);
 }
 
-fn render_app(app: &mut App, screen: &mut Screen, canvas: &mut Canvas) -> io::Result<usize> {
+fn render_app(
+    app: &mut App,
+    screen: &mut Screen,
+    canvas: &mut Canvas,
+    out: &mut Vec<u8>,
+) -> io::Result<usize> {
     if app.force_clear {
         screen.invalidate();
         app.force_clear = false;
@@ -3052,7 +3441,11 @@ fn render_app(app: &mut App, screen: &mut Screen, canvas: &mut Canvas) -> io::Re
     if wc < MIN_COLS || hc < MIN_ROWS {
         draw_too_small(canvas);
         app.dirty = false;
-        return screen.present(canvas);
+        let bytes = screen.encode(canvas, out);
+        if bytes > 0 {
+            flush(out)?;
+        }
+        return Ok(bytes);
     }
     canvas.clear(Cell::default());
     match app.mode {
@@ -3064,7 +3457,11 @@ fn render_app(app: &mut App, screen: &mut Screen, canvas: &mut Canvas) -> io::Re
         Mode::Result => draw_result(canvas, app, app.anim_time),
     }
     app.dirty = false;
-    screen.present(canvas)
+    let bytes = screen.encode(canvas, out);
+    if bytes > 0 {
+        flush(out)?;
+    }
+    Ok(bytes)
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
@@ -3237,15 +3634,40 @@ fn wait_until(reader: &mut EventReader, app: &mut App, deadline: Instant) -> io:
     Ok(())
 }
 
+const BASE_FRAME_MICROS: u64 = 16_667;
+const TARGET_BYTES_PER_SECOND: f64 = 10_000_000.0;
+
+fn smooth_bytes(current: f64, sample: f64) -> f64 {
+    if current <= 0.0 {
+        sample
+    } else {
+        current * 0.85 + sample * 0.15
+    }
+}
+
+fn adaptive_interval(bytes_ema: f64) -> Duration {
+    let base_ms = BASE_FRAME_MICROS as f64 / 1000.0;
+    let budget = TARGET_BYTES_PER_SECOND * base_ms / 1000.0;
+    let factor = (bytes_ema / budget.max(1.0)).max(1.0);
+    let target_ms = (base_ms * factor).clamp(base_ms, 100.0);
+    Duration::from_micros((target_ms * 1000.0) as u64)
+}
+
 fn run_app(reader: &mut EventReader) -> io::Result<()> {
     let mut app = App::new();
-    let frame_delay = Duration::from_millis(1000 / FPS as u64);
     let mut screen = Screen::new(FALLBACK_COLS as usize, FALLBACK_ROWS as usize);
     let mut canvas = Canvas::new(FALLBACK_COLS as usize, FALLBACK_ROWS as usize);
+    let mut screen_out: Vec<u8> = Vec::with_capacity(128 * 1024);
     let mut last_size = (0u16, 0u16);
+    let mut bytes_ema = 0.0f64;
+    let mut next_frame = Instant::now();
+    let mut last_tick = Instant::now();
+    let mut accumulator = 0.0f64;
 
     while !app.quit {
-        let frame_start = Instant::now();
+        let now = Instant::now();
+        let elapsed = now.duration_since(last_tick).as_secs_f64().min(0.1);
+        last_tick = now;
         let (cols, rows) = terminal_size().unwrap_or((FALLBACK_COLS, FALLBACK_ROWS));
         let cols = cols.max(1);
         let rows = rows.max(1);
@@ -3263,32 +3685,58 @@ fn run_app(reader: &mut EventReader) -> io::Result<()> {
 
         if app.mode == Mode::Battle && !too_small {
             if !app.paused {
-                let (ix, iy) = app.input.axes(DT, app.reliable_release, true);
-                app.game.update(ix, iy);
-                if app.game.finished() {
-                    app.finish_delve();
+                accumulator += elapsed;
+                let mut steps = 0;
+                while accumulator >= DT && steps < 6 {
+                    let (ix, iy) = app.input.axes(DT, app.reliable_release, true);
+                    app.game.update(ix, iy);
+                    accumulator -= DT;
+                    steps += 1;
+                    if app.game.finished() {
+                        app.finish_delve();
+                        break;
+                    }
                 }
+                if steps >= 6 {
+                    accumulator = 0.0;
+                }
+            } else {
+                accumulator = 0.0;
             }
             if app.mode == Mode::Battle {
-                app.anim_time += DT;
-                let _ = render_app(&mut app, &mut screen, &mut canvas)?;
-                let deadline = frame_start + frame_delay;
-                wait_until(reader, &mut app, deadline)?;
+                app.anim_time += elapsed;
+                let bytes = render_app(&mut app, &mut screen, &mut canvas, &mut screen_out)?;
+                bytes_ema = smooth_bytes(bytes_ema, bytes as f64);
+                let interval = adaptive_interval(bytes_ema);
+                next_frame += interval;
+                let current = Instant::now();
+                if next_frame < current {
+                    next_frame = current;
+                }
+                wait_until(reader, &mut app, next_frame)?;
                 continue;
             }
         }
 
         if app.dirty || app.mode == Mode::Battle || too_small {
-            let _ = render_app(&mut app, &mut screen, &mut canvas)?;
+            let bytes = render_app(&mut app, &mut screen, &mut canvas, &mut screen_out)?;
+            bytes_ema = smooth_bytes(bytes_ema, bytes as f64);
         }
         if !app.quit {
-            if reader.poll(Some(Duration::from_millis(100)))? {
+            let animated = app.mode == Mode::Camp || app.mode == Mode::Result;
+            let wait = if animated {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_millis(100)
+            };
+            if reader.poll(Some(wait))? {
                 pump_events(reader, &mut app)?;
-            } else if app.mode == Mode::Camp || app.mode == Mode::Result {
-                app.anim_time += 0.1;
+            } else if animated {
+                app.anim_time += wait.as_secs_f64();
                 app.dirty = true;
             }
         }
+        last_tick = Instant::now();
     }
     Ok(())
 }
