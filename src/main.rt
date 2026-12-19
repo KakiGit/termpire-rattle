@@ -35,6 +35,11 @@ const VIEW_SCALE_X: f64 = VIEW_SCALE * 2.0;
 const DEFAULT_SEED: u64 = 0xD31B_0001_CAFE_BABE;
 const BIOME_CELL_W: f64 = 15.0;
 const BIOME_CELL_H: f64 = 13.5;
+const DEPOT_COLS: usize = 4;
+const DEPOT_ROWS: usize = 3;
+const DEPOT_SLOTS: usize = DEPOT_COLS * DEPOT_ROWS;
+const STARTER_WEAPON_SEED: u64 = 0xA11C_E0001;
+const STARTER_DECOR_SEED: u64 = 0xC0FF_EE002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 struct Rgb {
@@ -255,6 +260,201 @@ impl Rng {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Item {
+    seed: u64,
+    kind: u8,
+    rarity: u8,
+    worn: bool,
+}
+
+impl Item {
+    fn new(seed: u64, kind: u8, rarity: u8) -> Self {
+        Item {
+            seed,
+            kind: kind % 8,
+            rarity: rarity % 4,
+            worn: false,
+        }
+    }
+    fn is_weapon(&self) -> bool {
+        self.kind < 4
+    }
+    fn rarity_name(&self) -> &'static str {
+        match self.rarity {
+            0 => "Common",
+            1 => "Rare",
+            2 => "Epic",
+            _ => "Legendary",
+        }
+    }
+    fn rarity_color(&self) -> Rgb {
+        match self.rarity {
+            0 => Rgb::hex(0xB9AED6),
+            1 => SKY,
+            2 => LAVENDER,
+            _ => GOLD,
+        }
+    }
+    fn rarity_marker(&self) -> &'static str {
+        match self.rarity {
+            0 => "·",
+            1 => "◆",
+            2 => "★",
+            _ => "✦",
+        }
+    }
+    fn kind_name(&self) -> &'static str {
+        match self.kind {
+            0 => "Bow",
+            1 => "Blade",
+            2 => "Staff",
+            3 => "Spear",
+            4 => "Charm",
+            5 => "Cap",
+            6 => "Bell",
+            _ => "Petal",
+        }
+    }
+    fn category_name(&self) -> &'static str {
+        if self.is_weapon() {
+            "Weapon"
+        } else {
+            "Decor"
+        }
+    }
+    fn name(&self) -> String {
+        let variant = ((self.seed >> 8) % 3) as usize;
+        let base = match self.kind {
+            0 => match variant {
+                0 => "Dreaming Bow",
+                1 => "Moonlit Bow",
+                _ => "Starfall Bow",
+            },
+            1 => match variant {
+                0 => "Ember Blade",
+                1 => "Dawn Blade",
+                _ => "Frost Blade",
+            },
+            2 => match variant {
+                0 => "Echo Staff",
+                1 => "Rune Staff",
+                _ => "Tide Staff",
+            },
+            3 => match variant {
+                0 => "Thorn Spear",
+                1 => "Dusk Spear",
+                _ => "Gale Spear",
+            },
+            4 => match variant {
+                0 => "Eternal Chime",
+                1 => "Fox Charm",
+                _ => "Night Charm",
+            },
+            5 => match variant {
+                0 => "Hunter Cap",
+                1 => "Twilight Cap",
+                _ => "Mist Cap",
+            },
+            6 => match variant {
+                0 => "Crystal Bell",
+                1 => "Spirit Bell",
+                _ => "Hollow Bell",
+            },
+            _ => match variant {
+                0 => "Glow Petal",
+                1 => "Dawn Petal",
+                _ => "Frost Petal",
+            },
+        };
+        base.to_string()
+    }
+    fn roll(&self) -> i32 {
+        ((self.seed >> 16) % 7) as i32
+    }
+    fn attack(&self) -> i32 {
+        if self.is_weapon() {
+            2 + self.rarity as i32 * 2 + self.roll() / 2
+        } else {
+            0
+        }
+    }
+    fn defense(&self) -> i32 {
+        let base = if self.is_weapon() { 1 } else { 2 };
+        base + self.rarity as i32 * 2 + self.roll() / 3
+    }
+    fn health(&self) -> i32 {
+        if self.is_weapon() {
+            0
+        } else {
+            6 + self.rarity as i32 * 7 + self.roll()
+        }
+    }
+    fn speed(&self) -> i32 {
+        if self.is_weapon() {
+            if self.kind == 0 || self.kind == 2 {
+                1 + self.rarity as i32
+            } else {
+                0
+            }
+        } else {
+            1 + self.rarity as i32 + self.roll() / 3
+        }
+    }
+    fn accent(&self) -> Rgb {
+        match self.kind {
+            0 | 2 => MINT,
+            1 | 3 => CORAL,
+            4 | 7 => PINK,
+            _ => SKY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GearStats {
+    max_hp: f64,
+    speed: f64,
+    bolt_damage: f64,
+    contact_damage: f64,
+    blade_count: usize,
+    bolt_interval: f64,
+}
+
+impl GearStats {
+    fn from_depot(depot: &Vec<Option<Item>>) -> Self {
+        let mut attack = 0i32;
+        let mut defense = 0i32;
+        let mut extra_hp = 0i32;
+        let mut speed_bonus = 0i32;
+        let mut blades = 1usize;
+        let mut bolt_interval = 0.42f64;
+        for slot in depot {
+            if let Some(item) = slot {
+                if item.worn {
+                    if item.is_weapon() {
+                        blades += 1;
+                        attack += item.attack();
+                        bolt_interval = (bolt_interval - 0.02).max(0.24);
+                    } else {
+                        extra_hp += item.health();
+                    }
+                    defense += item.defense();
+                    speed_bonus += item.speed();
+                }
+            }
+        }
+        GearStats {
+            max_hp: 100.0 + extra_hp as f64,
+            speed: 12.0 * (1.0 + speed_bonus as f64 * 0.035).min(1.75),
+            bolt_damage: 18.0 + attack as f64 * 1.5,
+            contact_damage: (5.0 - defense as f64 * 0.2).max(1.0),
+            blade_count: blades.max(1),
+            bolt_interval,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Enemy {
     x: f64,
@@ -301,6 +501,11 @@ struct Game {
     hy: f64,
     hp: f64,
     max_hp: f64,
+    speed: f64,
+    bolt_damage: f64,
+    contact_damage: f64,
+    blade_count: usize,
+    bolt_interval: f64,
     time: f64,
     kills: u32,
     score: u32,
@@ -318,13 +523,18 @@ struct Game {
 }
 
 impl Game {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, gear: GearStats) -> Self {
         Game {
             seed,
             hx: 0.0,
             hy: 0.0,
-            hp: 100.0,
-            max_hp: 100.0,
+            hp: gear.max_hp,
+            max_hp: gear.max_hp,
+            speed: gear.speed,
+            bolt_damage: gear.bolt_damage,
+            contact_damage: gear.contact_damage,
+            blade_count: gear.blade_count,
+            bolt_interval: gear.bolt_interval,
             time: 0.0,
             kills: 0,
             score: 0,
@@ -439,19 +649,19 @@ impl Game {
             } else {
                 (input_x, input_y)
             };
-            (nx * 12.0, ny * 12.0)
+            (nx * self.speed, ny * self.speed)
         } else if let Some((target_x, target_y)) = self.move_target {
             let dx = target_x - self.hx;
             let dy = target_y - self.hy;
             let distance = (dx * dx + dy * dy).sqrt();
-            let step = 12.0 * DT;
+            let step = self.speed * DT;
             if distance <= step.max(1e-6) {
                 self.hx = target_x;
                 self.hy = target_y;
                 self.move_target = None;
                 (0.0, 0.0)
             } else {
-                (dx / distance * 12.0, dy / distance * 12.0)
+                (dx / distance * self.speed, dy / distance * self.speed)
             }
         } else {
             (0.0, 0.0)
@@ -480,7 +690,7 @@ impl Game {
         // Fire a homing bolt at the nearest living enemy.
         self.fire_timer -= DT;
         if self.fire_timer <= 0.0 && self.time < RUN_SECONDS {
-            self.fire_timer = 0.42;
+            self.fire_timer = self.bolt_interval;
             let mut best = self.enemies.len();
             let mut best_d = 1.0e9;
             for i in 0..self.enemies.len() {
@@ -505,7 +715,7 @@ impl Game {
                     vx: dx / len * 24.0,
                     vy: dy / len * 24.0,
                     life: 1.25,
-                    dmg: 18.0,
+                    dmg: self.bolt_damage,
                 });
             }
         }
@@ -525,28 +735,28 @@ impl Game {
             }
             self.enemies[i].flash = (self.enemies[i].flash - DT).max(0.0);
             if dist < 1.85 && self.hit_cd <= 0.0 {
-                self.hp = (self.hp - 5.0).max(0.0);
+                self.hp = (self.hp - self.contact_damage).max(0.0);
                 self.hit_cd = 0.42;
                 self.flash = 0.22;
             }
         }
 
-        // Two orbiting blades carve through nearby enemies.
+        // Orbiting blades (one base blade plus each worn weapon) carve through enemies.
         let orbit = 5.1;
-        let a = self.time * 4.3;
-        let blades = [
-            (self.hx + a.cos() * orbit, self.hy + a.sin() * orbit),
-            (self.hx - a.cos() * orbit, self.hy - a.sin() * orbit),
-        ];
+        let blade_count = self.blade_count.max(1);
         let blade_dmg = 46.0 * DT;
         for i in 0..self.enemies.len() {
             if !self.enemies[i].alive {
                 continue;
             }
             let mut hit = false;
-            for b in blades {
-                let dx = self.enemies[i].x - b.0;
-                let dy = self.enemies[i].y - b.1;
+            for blade_index in 0..blade_count {
+                let a = self.time * 4.3
+                    + blade_index as f64 * 6.283185307 / blade_count as f64;
+                let bx = self.hx + a.cos() * orbit;
+                let by = self.hy + a.sin() * orbit;
+                let dx = self.enemies[i].x - bx;
+                let dy = self.enemies[i].y - by;
                 if dx * dx + dy * dy < 2.35 * 2.35 {
                     hit = true;
                 }
@@ -703,28 +913,6 @@ fn fill_rect(fb: &mut Vec<Rgb>, w: i32, h: i32, x: i32, y: i32, rw: i32, rh: i32
     for py in y0..y1 {
         for px in x0..x1 {
             fb[py as usize * w as usize + px as usize] = color;
-        }
-    }
-}
-
-fn blend_rect(
-    fb: &mut Vec<Rgb>,
-    w: i32,
-    h: i32,
-    x: i32,
-    y: i32,
-    rw: i32,
-    rh: i32,
-    color: Rgb,
-    amount: f64,
-) {
-    let x0 = x.max(0);
-    let y0 = y.max(0);
-    let x1 = (x + rw).min(w);
-    let y1 = (y + rh).min(h);
-    for py in y0..y1 {
-        for px in x0..x1 {
-            blend_px(fb, w, h, px, py, color, amount);
         }
     }
 }
@@ -1073,11 +1261,14 @@ fn draw_hero(fb: &mut Vec<Rgb>, w: i32, h: i32, cx: i32, cy: i32, time: f64, fla
 fn draw_blades(fb: &mut Vec<Rgb>, w: i32, h: i32, g: &Game, cx: i32, cy: i32) {
     let orbit_x = 5.1 * VIEW_SCALE * 2.0;
     let orbit_y = 5.1 * VIEW_SCALE;
-    for dir in [1.0, -1.0] {
+    let blade_count = g.blade_count.max(1);
+    for blade_index in 0..blade_count {
         for trail in 0..3 {
-            let a = g.time * 4.3 - dir * trail as f64 * 0.16;
-            let bx = (cx as f64 + dir * a.cos() * orbit_x).round() as i32;
-            let by = (cy as f64 + dir * a.sin() * orbit_y).round() as i32;
+            let a = g.time * 4.3
+                + blade_index as f64 * 6.283185307 / blade_count as f64
+                - trail as f64 * 0.16;
+            let bx = (cx as f64 + a.cos() * orbit_x).round() as i32;
+            let by = (cy as f64 + a.sin() * orbit_y).round() as i32;
             if trail > 0 {
                 blend_ellipse(fb, w, h, bx, by, 5 - trail, 2, GOLD, 0.16);
                 continue;
@@ -1252,24 +1443,12 @@ fn best_partition(pixels: [Rgb; 4]) -> (u8, Rgb, Rgb) {
     (best_mask, best_fg, best_bg)
 }
 
-fn pad_to(text: &str, width: usize) -> String {
-    let used = text.chars().count();
-    if used >= width {
-        text.to_string()
-    } else {
-        format!("{}{}", text, " ".repeat(width - used))
+fn style_rgb(fg: Rgb, bg: Rgb, bold: bool) -> Style {
+    let mut style = Style::new().fg(fg.color()).bg(bg.color());
+    if bold {
+        style = style.bold();
     }
-}
-
-fn center_pad(text: &str, width: usize) -> String {
-    let used = text.chars().count();
-    if used >= width {
-        text.to_string()
-    } else {
-        let left = (width - used) / 2;
-        let right = width - used - left;
-        format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
-    }
+    style
 }
 
 fn clip_chars(text: &str, width: usize) -> String {
@@ -1284,92 +1463,90 @@ fn clip_chars(text: &str, width: usize) -> String {
     }
 }
 
-fn queue_text_at(
-    out: &mut Vec<u8>,
-    x: u16,
-    y: u16,
-    text: &str,
-    fg: Option<Rgb>,
-    bg: Option<Rgb>,
-    bold: bool,
-) {
-    let mut style = Style::new();
-    if let Some(color) = fg {
-        style = style.fg(color.color());
-    }
-    if let Some(color) = bg {
-        style = style.bg(color.color());
-    }
-    if bold {
-        style = style.bold();
-    }
-    queue(out, &Command::MoveTo(x, y));
-    queue(out, &Command::PrintStyled(styled(text, style)));
+fn print_at(canvas: &mut Canvas, x: i32, y: i32, text: &str, fg: Rgb, bg: Rgb, bold: bool) {
+    canvas.print(x, y, text, style_rgb(fg, bg, bold));
 }
 
-fn queue_text_centered(
-    out: &mut Vec<u8>,
-    x: usize,
-    y: u16,
-    width: usize,
+fn print_centered(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    width: i32,
     text: &str,
     fg: Rgb,
     bg: Rgb,
     bold: bool,
 ) {
-    let clipped = clip_chars(text, width);
-    let used = clipped.chars().count();
-    let offset = x + width.saturating_sub(used) / 2;
-    queue_text_at(out, offset as u16, y, &clipped, Some(fg), Some(bg), bold);
+    let clipped = clip_chars(text, width as usize);
+    let used = clipped.chars().count() as i32;
+    let offset = x + (width - used).max(0) / 2;
+    print_at(canvas, offset, y, &clipped, fg, bg, bold);
 }
 
-fn queue_line(
-    out: &mut Vec<u8>,
-    row: u16,
-    text: &str,
-    fg: Rgb,
-    bg: Rgb,
-    bold: bool,
-) {
-    queue_text_at(out, 0, row, &pad_to(text, COLS), Some(fg), Some(bg), bold);
+fn fill_row(canvas: &mut Canvas, y: i32, bg: Rgb) {
+    canvas.fill(0, y, COLS as i32, 1, ' ', style_rgb(INK, bg, false));
 }
 
-fn queue_fill_cells(out: &mut Vec<u8>, x: u16, y: u16, w: u16, h: u16, bg: Rgb) {
-    if w == 0 || h == 0 {
-        return;
-    }
-    let spaces = " ".repeat(w as usize);
-    queue(out, &Command::SetBackgroundColor(bg.color()));
-    for row in 0..h {
-        queue(out, &Command::MoveTo(x, y + row));
-        queue(out, &Command::Print(spaces.clone()));
-    }
-    queue(out, &Command::ResetColor);
-}
-
-fn queue_box_border(out: &mut Vec<u8>, x: u16, y: u16, w: u16, h: u16, edge: Rgb, bg: Rgb) {
+fn draw_box_border(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, edge: Rgb, bg: Rgb) {
     if w < 2 || h < 2 {
         return;
     }
     let mut top = String::from("╭");
-    for _ in 0..(w - 2) {
+    for _ in 2..w {
         top.push('─');
     }
     top.push('╮');
     let mut bottom = String::from("╰");
-    for _ in 0..(w - 2) {
+    for _ in 2..w {
         bottom.push('─');
     }
     bottom.push('╯');
-    queue_text_at(out, x, y, &top, Some(edge), Some(bg), false);
-    queue_text_at(out, x, y + h - 1, &bottom, Some(edge), Some(bg), false);
+    print_at(canvas, x, y, &top, edge, bg, false);
+    print_at(canvas, x, y + h - 1, &bottom, edge, bg, false);
     for row in 1..(h - 1) {
-        queue_text_at(out, x, y + row, "│", Some(edge), Some(bg), false);
-        queue_text_at(out, x + w - 1, y + row, "│", Some(edge), Some(bg), false);
+        print_at(canvas, x, y + row, "│", edge, bg, false);
+        print_at(canvas, x + w - 1, y + row, "│", edge, bg, false);
     }
 }
 
-fn queue_header(out: &mut Vec<u8>, g: &Game) {
+fn blit_pixels(
+    canvas: &mut Canvas,
+    fb: &[Rgb],
+    fb_w: usize,
+    cell_x: i32,
+    cell_y: i32,
+    cells_w: i32,
+    cells_h: i32,
+) {
+    for cy in 0..cells_h {
+        for cx in 0..cells_w {
+            let x = cx as usize * 2;
+            let y = cy as usize * 2;
+            let pixels = [
+                fb[y * fb_w + x],
+                fb[y * fb_w + x + 1],
+                fb[(y + 1) * fb_w + x],
+                fb[(y + 1) * fb_w + x + 1],
+            ];
+            let (mask, fg, bg) = best_partition(pixels);
+            if fg == bg {
+                canvas.put_colored(cell_x + cx, cell_y + cy, ' ', Color::Reset, bg.color(), false);
+            } else {
+                canvas.put_colored(
+                    cell_x + cx,
+                    cell_y + cy,
+                    GLYPHS[mask as usize],
+                    fg.color(),
+                    bg.color(),
+                    false,
+                );
+            }
+        }
+    }
+}
+
+fn draw_header(canvas: &mut Canvas, g: &Game) {
+    fill_row(canvas, 0, BAR_BG);
     let biome = biome_name(biome_at(g.seed, g.hx, g.hy));
     let left = format!(" ✦ TERMPIRE · DELVE · {}", biome);
     let wave = 1 + (g.time / 4.0) as u32;
@@ -1380,26 +1557,14 @@ fn queue_header(out: &mut Vec<u8>, g: &Game) {
         g.kills,
         g.score
     );
-    let used = left.chars().count() + right.chars().count();
-    let gap = if COLS > used { COLS - used } else { 0 };
-    queue(out, &Command::MoveTo(0, 0));
-    queue(
-        out,
-        &Command::SetColors(Colors {
-            foreground: Some(GOLD.color()),
-            background: Some(BAR_BG.color()),
-        }),
-    );
-    queue(out, &Command::SetAttribute(Attribute::Bold));
-    queue(out, &Command::Print(left));
-    queue(out, &Command::SetAttribute(Attribute::NormalIntensity));
-    queue(out, &Command::SetForegroundColor(INK.color()));
-    queue(out, &Command::Print(" ".repeat(gap)));
-    queue(out, &Command::Print(right));
-    queue(out, &Command::ResetColor);
+    print_at(canvas, 0, 0, &left, GOLD, BAR_BG, true);
+    let right_x = (COLS as i32 - right.chars().count() as i32).max(0);
+    print_at(canvas, right_x, 0, &right, INK, BAR_BG, true);
 }
 
-fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
+fn draw_footer(canvas: &mut Canvas, g: &Game, paused: bool) {
+    let row = (TOTAL_ROWS - 1) as i32;
+    fill_row(canvas, row, BAR_BG_ALT);
     let hp_ratio = clamp(g.hp / g.max_hp, 0.0, 1.0);
     let filled = (hp_ratio * 10.0).round() as usize;
     let hp_color = if hp_ratio > 0.5 {
@@ -1409,7 +1574,12 @@ fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
     } else {
         CORAL
     };
-    let right_plain = if paused {
+    print_at(canvas, 0, row, " HP ", INK, BAR_BG_ALT, false);
+    print_at(canvas, 4, row, &"█".repeat(filled), hp_color, BAR_BG_ALT, true);
+    print_at(canvas, 4 + filled as i32, row, &"░".repeat(10 - filled), DIM, BAR_BG_ALT, false);
+    let values = format!(" {}/{} ", g.hp.ceil() as u32, g.max_hp as u32);
+    print_at(canvas, 14, row, &values, INK, BAR_BG_ALT, false);
+    let right = if paused {
         " PAUSED · P resume · Esc flee ".to_string()
     } else {
         format!(
@@ -1417,101 +1587,8 @@ fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
             g.enemies.len()
         )
     };
-    let plain_left_len = " HP ██████████ 100/100 ".chars().count();
-    let gap = if COLS > plain_left_len + right_plain.chars().count() {
-        COLS - plain_left_len - right_plain.chars().count()
-    } else {
-        0
-    };
-    queue(out, &Command::MoveTo(0, (TOTAL_ROWS - 1) as u16));
-    queue(out, &Command::SetBackgroundColor(BAR_BG_ALT.color()));
-    queue(out, &Command::SetForegroundColor(INK.color()));
-    queue(out, &Command::Print(" HP ".to_string()));
-    queue(out, &Command::SetForegroundColor(hp_color.color()));
-    queue(out, &Command::Print("█".repeat(filled)));
-    queue(out, &Command::SetForegroundColor(DIM.color()));
-    queue(out, &Command::Print("░".repeat(10 - filled)));
-    queue(out, &Command::SetForegroundColor(INK.color()));
-    queue(out, &Command::Print(format!(" {}/{} ", g.hp.ceil() as u32, g.max_hp as u32)));
-    queue(out, &Command::Print(" ".repeat(gap)));
-    queue(out, &Command::Print(right_plain));
-    queue(out, &Command::ResetColor);
-}
-
-/// Encode a framebuffer region of cells using 2×2 quadrant glyphs with truecolor.
-fn queue_quadrant_region(
-    out: &mut Vec<u8>,
-    fb: &[Rgb],
-    fb_w: usize,
-    cell_x: u16,
-    cell_y: u16,
-    cells_w: usize,
-    cells_h: usize,
-) {
-    let mut cur_fg: Option<Rgb> = None;
-    let mut cur_bg: Option<Rgb> = None;
-    for cy in 0..cells_h {
-        queue(out, &Command::MoveTo(cell_x, cell_y + cy as u16));
-        for cx in 0..cells_w {
-            let x = cx * 2;
-            let y = cy * 2;
-            let pixels = [
-                fb[y * fb_w + x],
-                fb[y * fb_w + x + 1],
-                fb[(y + 1) * fb_w + x],
-                fb[(y + 1) * fb_w + x + 1],
-            ];
-            let (mask, fg, bg) = best_partition(pixels);
-            if fg == bg {
-                if cur_bg != Some(bg) {
-                    queue(out, &Command::SetBackgroundColor(bg.color()));
-                    cur_bg = Some(bg);
-                }
-                queue(out, &Command::PrintChar(' '));
-            } else {
-                if cur_fg != Some(fg) || cur_bg != Some(bg) {
-                    let foreground = if cur_fg != Some(fg) {
-                        Some(fg.color())
-                    } else {
-                        None
-                    };
-                    let background = if cur_bg != Some(bg) {
-                        Some(bg.color())
-                    } else {
-                        None
-                    };
-                    queue(
-                        out,
-                        &Command::SetColors(Colors {
-                            foreground,
-                            background,
-                        }),
-                    );
-                    cur_fg = Some(fg);
-                    cur_bg = Some(bg);
-                }
-                queue(out, &Command::PrintChar(GLYPHS[mask as usize]));
-            }
-        }
-    }
-}
-
-fn queue_frame(
-    out: &mut Vec<u8>,
-    g: &Game,
-    fb: &[Rgb],
-    paused: bool,
-    clear_first: bool,
-) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    if clear_first {
-        queue(out, &Command::Clear(ClearType::All));
-    }
-    queue_header(out, g);
-    queue_quadrant_region(out, fb, FB_W, 0, 1, COLS, SCENE_ROWS);
-    queue_footer(out, g, paused);
-    queue(out, &Command::EndSynchronizedUpdate);
+    let right_x = (COLS as i32 - right.chars().count() as i32).max(0);
+    print_at(canvas, right_x, row, &right, INK, BAR_BG_ALT, false);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1519,6 +1596,7 @@ enum Mode {
     Camp,
     Help,
     ConfirmQuit,
+    Depot,
     Battle,
     Result,
 }
@@ -1530,46 +1608,132 @@ struct App {
     paused: bool,
     reliable_release: bool,
     input: DirectionInput,
+    depot: Vec<Option<Item>>,
+    depot_cursor: usize,
+    depot_held: Option<usize>,
+    depot_message: String,
+    last_loot: Vec<Item>,
+    last_loot_full: bool,
+    loot_seed: u64,
     message: String,
     runs: u32,
     victories: u32,
     quit: bool,
     dirty: bool,
     force_clear: bool,
+    anim_time: f64,
 }
 
 impl App {
     fn new() -> Self {
-        App {
-            game: Game::new(DEFAULT_SEED),
+        let mut depot: Vec<Option<Item>> = Vec::new();
+        for _ in 0..DEPOT_SLOTS {
+            depot.push(None);
+        }
+        let mut weapon = Item::new(STARTER_WEAPON_SEED, 0, 0);
+        weapon.worn = true;
+        depot[0] = Some(weapon);
+        let mut decor = Item::new(STARTER_DECOR_SEED, 4, 0);
+        decor.worn = true;
+        depot[1] = Some(decor);
+        let gear = GearStats::from_depot(&depot);
+        let mut app = App {
+            game: Game::new(DEFAULT_SEED, gear),
             mode: Mode::Camp,
             confirm_return: Mode::Camp,
             paused: false,
             reliable_release: false,
             input: DirectionInput::new(),
+            depot,
+            depot_cursor: 0,
+            depot_held: None,
+            depot_message: String::new(),
+            last_loot: Vec::new(),
+            last_loot_full: false,
+            loot_seed: 0x51A7_E123_4567_89AB,
             message: "Light the fire and begin a Delve.".to_string(),
             runs: 0,
             victories: 0,
             quit: false,
             dirty: true,
             force_clear: false,
+            anim_time: 0.0,
+        };
+        load_save(&mut app);
+        app
+    }
+
+    fn save_now(&mut self) {
+        if let Err(error) = save_state(self) {
+            self.message = format!("Save failed: {}", error);
+            self.dirty = true;
         }
     }
 
     fn start_delve(&mut self) {
         let seed = DEFAULT_SEED ^ (self.runs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.game = Game::new(seed);
+        let gear = GearStats::from_depot(&self.depot);
+        self.game = Game::new(seed, gear);
         self.runs += 1;
         self.mode = Mode::Battle;
         self.paused = false;
         self.input.clear();
+        self.last_loot.clear();
+        self.last_loot_full = false;
         self.message.clear();
         self.dirty = true;
+    }
+
+    fn roll_loot(&mut self) {
+        self.last_loot.clear();
+        self.last_loot_full = false;
+        let expected = if self.game.won {
+            2
+        } else if self.game.kills >= 5 {
+            1
+        } else {
+            0
+        };
+        for _ in 0..expected {
+            self.loot_seed = self
+                .loot_seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let seed = self.loot_seed;
+            let roll = seed % 100;
+            let rarity = if roll < 8 {
+                3
+            } else if roll < 28 {
+                2
+            } else if roll < 60 {
+                1
+            } else {
+                0
+            };
+            let kind = ((seed >> 8) % 8) as u8;
+            let item = Item::new(seed, kind, rarity);
+            let mut placed = DEPOT_SLOTS;
+            for slot in 0..DEPOT_SLOTS {
+                if self.depot[slot].is_none() {
+                    placed = slot;
+                    break;
+                }
+            }
+            if placed < DEPOT_SLOTS {
+                self.depot[placed] = Some(item);
+                self.last_loot.push(item);
+            } else {
+                self.last_loot_full = true;
+            }
+        }
     }
 
     fn finish_delve(&mut self) {
         if self.game.won {
             self.victories += 1;
+        }
+        self.roll_loot();
+        if self.game.won {
             self.message = format!(
                 "Delve cleared · {} kills · {} points · {:.1}s",
                 self.game.kills,
@@ -1588,6 +1752,7 @@ impl App {
         self.paused = false;
         self.input.clear();
         self.dirty = true;
+        self.save_now();
     }
 
     fn leave_battle(&mut self, message: &str) {
@@ -1597,6 +1762,88 @@ impl App {
         self.message = message.to_string();
         self.dirty = true;
         self.force_clear = true;
+    }
+
+    fn open_depot(&mut self) {
+        self.mode = Mode::Depot;
+        self.paused = false;
+        self.input.clear();
+        self.depot_held = None;
+        self.depot_cursor = 0;
+        for slot in 0..DEPOT_SLOTS {
+            if self.depot[slot].is_some() {
+                self.depot_cursor = slot;
+                break;
+            }
+        }
+        self.depot_message = "Select gear, then wear, swap or discard.".to_string();
+        self.dirty = true;
+        self.force_clear = true;
+    }
+
+    fn leave_depot(&mut self, message: &str) {
+        self.mode = Mode::Camp;
+        self.depot_held = None;
+        self.message = message.to_string();
+        self.dirty = true;
+        self.force_clear = true;
+    }
+
+    fn depot_move(&mut self, dx: i32, dy: i32) {
+        let col = (self.depot_cursor % DEPOT_COLS) as i32;
+        let row = (self.depot_cursor / DEPOT_COLS) as i32;
+        let next_col = (col + dx).clamp(0, DEPOT_COLS as i32 - 1);
+        let next_row = (row + dy).clamp(0, DEPOT_ROWS as i32 - 1);
+        self.depot_cursor = next_row as usize * DEPOT_COLS + next_col as usize;
+    }
+
+    fn depot_confirm(&mut self) {
+        if let Some(source) = self.depot_held.take() {
+            if source != self.depot_cursor {
+                let first = self.depot[source];
+                let second = self.depot[self.depot_cursor];
+                self.depot[source] = second;
+                self.depot[self.depot_cursor] = first;
+                self.depot_message = format!("Moved to cubby {}.", self.depot_cursor + 1);
+                self.save_now();
+            } else {
+                self.depot_message = "Put the item back.".to_string();
+            }
+        } else if self.depot[self.depot_cursor].is_some() {
+            self.depot_held = Some(self.depot_cursor);
+            self.depot_message = "Picked up. Enter to place/swap.".to_string();
+        } else {
+            self.depot_message = "Empty cubby.".to_string();
+        }
+    }
+
+    fn depot_equip(&mut self) {
+        if let Some(item) = self.depot[self.depot_cursor] {
+            let mut updated = item;
+            updated.worn = !item.worn;
+            self.depot[self.depot_cursor] = Some(updated);
+            self.depot_message = if updated.worn {
+                format!("Wearing {}.", updated.name())
+            } else {
+                format!("Removed {}.", updated.name())
+            };
+            self.save_now();
+        } else {
+            self.depot_message = "Nothing to wear.".to_string();
+        }
+    }
+
+    fn depot_discard(&mut self) {
+        if let Some(item) = self.depot[self.depot_cursor] {
+            self.depot[self.depot_cursor] = None;
+            if self.depot_held == Some(self.depot_cursor) {
+                self.depot_held = None;
+            }
+            self.depot_message = format!("Discarded {}.", item.name());
+            self.save_now();
+        } else {
+            self.depot_message = "Nothing to discard.".to_string();
+        }
     }
 
     fn open_confirm(&mut self) {
@@ -1619,6 +1866,10 @@ impl App {
                 self.leave_battle("Fled the Delve.");
                 self.open_confirm();
             }
+            Mode::Depot => {
+                self.leave_depot("Left the Depot.");
+                self.open_confirm();
+            }
             Mode::Result => {
                 self.mode = Mode::Camp;
                 self.input.clear();
@@ -1626,6 +1877,183 @@ impl App {
             }
             _ => self.open_confirm(),
         }
+    }
+}
+
+// ── Persistent save with checksum, backup and automatic recovery ────────────
+
+struct SaveData {
+    runs: u32,
+    victories: u32,
+    loot_seed: u64,
+    depot: Vec<Option<Item>>,
+}
+
+fn save_directory() -> Option<String> {
+    if let Ok(path) = std::env::var("TERMPIRE_RATTLE_SAVE") {
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    if let Ok(path) = std::env::var("XDG_DATA_HOME") {
+        if !path.is_empty() {
+            return Some(format!("{}/termpire-rattle", path));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return Some(format!("{}/.local/share/termpire-rattle", home));
+        }
+    }
+    None
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+fn serialize_save(app: &App) -> String {
+    let mut body = String::from("TERMPIRE-RATTLE 1\n");
+    body.push_str(&format!(
+        "runs={}\nvictories={}\nloot_seed={}\n",
+        app.runs, app.victories, app.loot_seed
+    ));
+    for slot in 0..DEPOT_SLOTS {
+        if let Some(item) = app.depot[slot] {
+            body.push_str(&format!(
+                "item={},{},{},{},{}\n",
+                slot,
+                item.seed,
+                item.kind,
+                item.rarity,
+                if item.worn { 1 } else { 0 }
+            ));
+        }
+    }
+    let checksum = fnv1a(body.as_bytes());
+    format!("{}checksum={}\n", body, checksum)
+}
+
+fn parse_item_line(value: &str, depot: &mut Vec<Option<Item>>) -> Option<()> {
+    let parts: Vec<&str> = value.split(',').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let slot = parts[0].parse::<usize>().ok()?;
+    if slot >= DEPOT_SLOTS {
+        return None;
+    }
+    let seed = parts[1].parse::<u64>().ok()?;
+    let kind = parts[2].parse::<u8>().ok()?;
+    let rarity = parts[3].parse::<u8>().ok()?;
+    let worn = parts[4] == "1";
+    if kind >= 8 || rarity >= 4 {
+        return None;
+    }
+    let mut item = Item::new(seed, kind, rarity);
+    item.worn = worn;
+    depot[slot] = Some(item);
+    Some(())
+}
+
+fn parse_save(text: &str) -> Option<SaveData> {
+    let mut body = String::new();
+    let mut checksum: Option<u64> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("checksum=") {
+            checksum = rest.trim().parse::<u64>().ok();
+            continue;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    if checksum != Some(fnv1a(body.as_bytes())) {
+        return None;
+    }
+    let mut lines = body.lines();
+    if lines.next() != Some("TERMPIRE-RATTLE 1") {
+        return None;
+    }
+    let mut data = SaveData {
+        runs: 0,
+        victories: 0,
+        loot_seed: 0x51A7_E123_4567_89AB,
+        depot: Vec::new(),
+    };
+    for _ in 0..DEPOT_SLOTS {
+        data.depot.push(None);
+    }
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (key, value) = line.split_once('=')?;
+        match key {
+            "runs" => data.runs = value.parse::<u32>().ok()?,
+            "victories" => data.victories = value.parse::<u32>().ok()?,
+            "loot_seed" => data.loot_seed = value.parse::<u64>().ok()?,
+            "item" => parse_item_line(value, &mut data.depot)?,
+            _ => {}
+        }
+    }
+    Some(data)
+}
+
+fn apply_save(app: &mut App, data: SaveData) {
+    app.runs = data.runs;
+    app.victories = data.victories;
+    app.loot_seed = data.loot_seed;
+    app.depot = data.depot;
+    let gear = GearStats::from_depot(&app.depot);
+    app.game = Game::new(DEFAULT_SEED, gear);
+}
+
+fn save_state(app: &App) -> io::Result<()> {
+    let dir = match save_directory() {
+        Some(value) => value,
+        None => return Ok(()),
+    };
+    std::fs::create_dir_all(&dir)?;
+    let main = format!("{}/save.txt", dir);
+    let backup = format!("{}/save.txt.bak", dir);
+    let temp = format!("{}/save.txt.tmp", dir);
+    let _ = std::fs::copy(&main, &backup);
+    std::fs::write(&temp, serialize_save(app))?;
+    std::fs::rename(&temp, &main)
+}
+
+fn load_save(app: &mut App) {
+    let dir = match save_directory() {
+        Some(value) => value,
+        None => return,
+    };
+    let main = format!("{}/save.txt", dir);
+    let backup = format!("{}/save.txt.bak", dir);
+    match std::fs::read_to_string(&main) {
+        Ok(text) => {
+            if let Some(data) = parse_save(&text) {
+                apply_save(app, data);
+                app.message = "Welcome back, hunter.".to_string();
+                return;
+            }
+        }
+        Err(_) => {}
+    }
+    if let Ok(text) = std::fs::read_to_string(&backup) {
+        if let Some(data) = parse_save(&text) {
+            apply_save(app, data);
+            app.message = "Recovered save from backup.".to_string();
+            let _ = save_state(app);
+            return;
+        }
+    }
+    if std::fs::metadata(&main).is_ok() {
+        app.message = "Save was unreadable; started fresh.".to_string();
     }
 }
 
@@ -1647,7 +2075,7 @@ fn sky_color(t: f64) -> Rgb {
     stops[idx].lerp(stops[idx + 1], scaled - idx as f64)
 }
 
-fn render_banner() -> Vec<Rgb> {
+fn render_banner(time: f64) -> Vec<Rgb> {
     let w = 200i32;
     let h = 8i32;
     let mut fb = vec![Rgb::default(); (w * h) as usize];
@@ -1664,9 +2092,9 @@ fn render_banner() -> Vec<Rgb> {
         let hsh = hash2(i * 7 + 3, 19);
         let x = (hsh % w as u64) as i32;
         let y = ((hsh >> 16) % 5) as i32;
-        let twinkle = ((i as f64) * 1.37).sin() * 0.5 + 0.5;
+        let twinkle = ((i as f64) * 1.37 + time * 2.2).sin() * 0.5 + 0.5;
         let c = if i % 6 == 0 { PINK } else if i % 3 == 0 { GOLD_BRIGHT } else { WHITE };
-        blend_px(&mut fb, w, h, x, y, c, 0.4 + 0.5 * twinkle);
+        blend_px(&mut fb, w, h, x, y, c, 0.25 + 0.65 * twinkle);
     }
     // Crescent moon.
     blend_ellipse(&mut fb, w, h, 172, 2, 8, 3, GOLD_BRIGHT, 0.16);
@@ -1697,7 +2125,7 @@ fn render_banner() -> Vec<Rgb> {
     fb
 }
 
-fn render_camp_scene() -> Vec<Rgb> {
+fn render_camp_scene(time: f64) -> Vec<Rgb> {
     let w = 60i32;
     let h = 22i32;
     let mut fb = vec![Rgb::default(); (w * h) as usize];
@@ -1720,7 +2148,8 @@ fn render_camp_scene() -> Vec<Rgb> {
         let x = (hsh % w as u64) as i32;
         let y = 1 + ((hsh >> 12) % 10) as i32;
         let c = if i % 4 == 0 { PINK } else { WHITE };
-        blend_px(&mut fb, w, h, x, y, c, 0.85);
+        let twinkle = ((i as f64) * 1.71 + time * 2.4).sin() * 0.5 + 0.5;
+        blend_px(&mut fb, w, h, x, y, c, 0.35 + 0.55 * twinkle);
     }
     // Moon.
     blend_ellipse(&mut fb, w, h, 47, 4, 9, 4, GOLD_BRIGHT, 0.16);
@@ -1753,13 +2182,22 @@ fn render_camp_scene() -> Vec<Rgb> {
     blend_ellipse(&mut fb, w, h, 14, 19, 10, 3, FIRE_GLOW, 0.4);
     fill_rect(&mut fb, w, h, 9, 19, 10, 2, Rgb::hex(0x4A2B1E));
     fill_rect(&mut fb, w, h, 11, 18, 6, 1, Rgb::hex(0x6B3A22));
-    fill_ellipse(&mut fb, w, h, 14, 16, 4, 3, ORANGE);
+    let flicker = ((time * 9.0).sin() * 2.0).round() as i32 / 2;
+    fill_ellipse(&mut fb, w, h, 14 + flicker, 16, 4, 3, ORANGE);
     fill_ellipse(&mut fb, w, h, 14, 15, 3, 2, GOLD);
     fill_ellipse(&mut fb, w, h, 14, 15, 1, 1, CREAM);
-    plot(&mut fb, w, h, 13, 12, GOLD_BRIGHT);
+    plot(&mut fb, w, h, 13 + flicker, 12, GOLD_BRIGHT);
     plot(&mut fb, w, h, 16, 11, PINK);
+    // Drifting fireflies.
+    for i in 0..3 {
+        let a = time * 1.4 + i as f64 * 2.1;
+        let fx = 46 + (a.cos() * (4.0 + i as f64)).round() as i32;
+        let fy = 8 + (a.sin() * 2.0).round() as i32;
+        blend_ellipse(&mut fb, w, h, fx, fy, 2, 1, GOLD_BRIGHT, 0.35);
+        plot(&mut fb, w, h, fx, fy, CREAM);
+    }
     // Hero by the fire.
-    draw_hero(&mut fb, w, h, 37, 13, 1.2, false, false);
+    draw_hero(&mut fb, w, h, 37, 13, time + 1.2, false, false);
     // A few ground flowers.
     for (fx, fy, c) in [(8, 18, PINK), (23, 20, GOLD_BRIGHT), (29, 19, MINT)] {
         plot(&mut fb, w, h, fx, fy, c);
@@ -1769,7 +2207,7 @@ fn render_camp_scene() -> Vec<Rgb> {
     fb
 }
 
-fn render_result_background(win: bool) -> Vec<Rgb> {
+fn render_result_background(win: bool, time: f64) -> Vec<Rgb> {
     let w = 200i32;
     let h = 48i32;
     let mut fb = vec![PAPER; (w * h) as usize];
@@ -1788,12 +2226,13 @@ fn render_result_background(win: bool) -> Vec<Rgb> {
         }
     }
     // Top and bottom celebration bands with confetti blocks.
+    let drift = ((time * 3.0).round() as i32) % 7;
     for band in 0..2 {
         let y0 = if band == 0 { 0 } else { h - 4 };
         for y in y0..y0 + 4 {
             for x in 0..w {
                 let mut color = if band == 0 { Rgb::hex(0x2E1C61) } else { Rgb::hex(0x24154E) };
-                let stripe = ((x / 2) + band * 3) % 7;
+                let stripe = ((x / 2) + band * 3 + drift) % 7;
                 if stripe == 0 {
                     color = accent;
                 } else if stripe == 2 {
@@ -1817,74 +2256,321 @@ fn render_result_background(win: bool) -> Vec<Rgb> {
     let sparkles = [(10, 8), (17, 38), (182, 9), (188, 37), (25, 11), (172, 10), (30, 36), (168, 37), (8, 24), (190, 27)];
     for (i, (sx, sy)) in sparkles.iter().enumerate() {
         let c = if i % 2 == 0 { accent } else { accent2 };
-        blend_ellipse(&mut fb, w, h, *sx, *sy, 4, 2, c, 0.55);
-        fill_rect(&mut fb, w, h, *sx, *sy - 1, 1, 3, CREAM);
-        fill_rect(&mut fb, w, h, *sx - 1, *sy, 3, 1, CREAM);
-        plot(&mut fb, w, h, *sx, *sy, WHITE);
+        let pulse = ((time * 3.0 + i as f64 * 1.7).sin() * 0.5 + 0.5);
+        blend_ellipse(&mut fb, w, h, *sx, *sy, 4, 2, c, 0.25 + 0.45 * pulse);
+        if pulse > 0.35 {
+            fill_rect(&mut fb, w, h, *sx, *sy - 1, 1, 3, CREAM);
+            fill_rect(&mut fb, w, h, *sx - 1, *sy, 3, 1, CREAM);
+            plot(&mut fb, w, h, *sx, *sy, WHITE);
+        }
     }
     fb
 }
 
 // ── Screen renderers (truecolor quadrant cells) ─────────────────────────────
 
-fn queue_banner(out: &mut Vec<u8>) {
-    let banner = render_banner();
-    queue_quadrant_region(out, &banner, 200, 0, 0, COLS, 4);
+fn render_item_icon(item: &Item) -> Vec<Rgb> {
+    let w = 10i32;
+    let h = 6i32;
+    let mut fb = vec![Rgb::default(); (w * h) as usize];
+    let main = item.rarity_color();
+    let bright = main.lerp(WHITE, 0.6);
+    let dark = main.shade(0.55);
+    let accent = item.accent();
+    match item.kind {
+        0 => {
+            for (x, y) in [(3, 0), (2, 1), (1, 2), (1, 3), (2, 4), (3, 5)] {
+                plot(&mut fb, w, h, x, y, main);
+            }
+            fill_rect(&mut fb, w, h, 4, 1, 1, 4, bright);
+            fill_rect(&mut fb, w, h, 2, 2, 4, 1, bright);
+            plot(&mut fb, w, h, 8, 2, accent);
+            plot(&mut fb, w, h, 9, 2, accent);
+        }
+        1 => {
+            fill_rect(&mut fb, w, h, 4, 0, 2, 4, bright);
+            fill_rect(&mut fb, w, h, 5, 0, 1, 4, main);
+            fill_rect(&mut fb, w, h, 2, 4, 6, 1, dark);
+            fill_rect(&mut fb, w, h, 4, 5, 2, 1, accent);
+        }
+        2 => {
+            for i in 0..5 {
+                plot(&mut fb, w, h, 2 + i, 5 - i, main);
+                plot(&mut fb, w, h, 3 + i, 5 - i, dark);
+            }
+            fill_ellipse(&mut fb, w, h, 7, 1, 2, 1, accent);
+            plot(&mut fb, w, h, 7, 1, WHITE);
+        }
+        3 => {
+            for i in 0..6 {
+                plot(&mut fb, w, h, 1 + i, 5 - i, main);
+            }
+            fill_diamond(&mut fb, w, h, 8, 1, 2, 1, bright);
+            plot(&mut fb, w, h, 5, 3, accent);
+            plot(&mut fb, w, h, 4, 4, accent);
+        }
+        4 => {
+            fill_diamond(&mut fb, w, h, 5, 3, 4, 3, main);
+            fill_diamond(&mut fb, w, h, 5, 3, 2, 1, bright);
+            plot(&mut fb, w, h, 5, 0, accent);
+            plot(&mut fb, w, h, 5, 1, accent);
+        }
+        5 => {
+            fill_rect(&mut fb, w, h, 3, 2, 4, 2, main);
+            fill_rect(&mut fb, w, h, 4, 0, 2, 2, main);
+            fill_rect(&mut fb, w, h, 4, 1, 2, 1, bright);
+            fill_rect(&mut fb, w, h, 2, 4, 6, 1, dark);
+            plot(&mut fb, w, h, 5, 2, accent);
+        }
+        6 => {
+            fill_ellipse(&mut fb, w, h, 5, 3, 3, 2, main);
+            fill_ellipse(&mut fb, w, h, 5, 2, 2, 1, bright);
+            fill_rect(&mut fb, w, h, 4, 5, 2, 1, dark);
+            plot(&mut fb, w, h, 5, 0, accent);
+            plot(&mut fb, w, h, 5, 5, accent);
+        }
+        _ => {
+            fill_ellipse(&mut fb, w, h, 2, 3, 2, 1, main);
+            fill_ellipse(&mut fb, w, h, 8, 3, 2, 1, main);
+            fill_ellipse(&mut fb, w, h, 5, 1, 2, 1, main);
+            fill_ellipse(&mut fb, w, h, 5, 5, 2, 1, main);
+            fill_ellipse(&mut fb, w, h, 5, 3, 1, 1, accent);
+            plot(&mut fb, w, h, 5, 3, WHITE);
+        }
+    }
+    fb
 }
 
-fn queue_camp_content(out: &mut Vec<u8>, app: &App) {
-    queue(out, &Command::Clear(ClearType::All));
-    for row in 4..TOTAL_ROWS {
-        queue_line(out, row as u16, "", INK, BG, false);
+fn draw_depot_slot(canvas: &mut Canvas, app: &App, slot: usize) {
+    let col = (slot % DEPOT_COLS) as i32;
+    let row = (slot / DEPOT_COLS) as i32;
+    let x = 3 + col * 14;
+    let y = 4 + row * 6;
+    let selected = slot == app.depot_cursor;
+    let bg = if selected {
+        Rgb::hex(0x241B45)
+    } else {
+        Rgb::hex(0x130F27)
+    };
+    canvas.fill(x, y, 13, 5, ' ', style_rgb(INK, bg, false));
+    draw_box_border(canvas, x, y, 13, 5, if selected { GOLD } else { BORDER }, bg);
+    if let Some(item) = app.depot[slot] {
+        let icon = render_item_icon(&item);
+        blit_pixels(canvas, &icon, 10, x + 4, y + 1, 5, 3);
+        print_at(
+            canvas,
+            x + 1,
+            y + 1,
+            item.rarity_marker(),
+            item.rarity_color(),
+            bg,
+            true,
+        );
+        if item.worn {
+            print_at(canvas, x + 10, y + 1, "♥", GOLD, bg, true);
+        }
+        if app.depot_held == Some(slot) {
+            print_at(canvas, x + 1, y + 3, "◆", PINK, bg, true);
+        }
     }
-    queue_banner(out);
-    queue_text_centered(out, 0, 5, COLS, "✦ NIGHTFALL CAMP ✦", GOLD_BRIGHT, BG, true);
+}
 
-    // Left pixel-art camp scene panel.
-    let scene = render_camp_scene();
-    queue_quadrant_region(out, &scene, 60, 3, 8, 30, 11);
-    queue_box_border(out, 2, 7, 32, 13, BORDER, BG);
-
-    // Right controls panel.
-    queue_fill_cells(out, 37, 8, 60, 11, SURFACE);
-    queue_box_border(out, 36, 7, 62, 13, BORDER, BG);
-    queue_text_at(out, 38, 8, "CONTROLS", Some(GOLD), Some(SURFACE), true);
-    let controls = [
-        ("Enter / B       Start a Delve run", INK, false),
-        ("WASD / Arrows   Move (held keys, diagonals)", INK, false),
-        ("Mouse           Click / drag to walk", INK, false),
-        ("P               Pause / resume", INK, false),
-        ("Esc             Flee / leave results", INK, false),
-        ("H / ?           Help", INK, false),
-        ("Q / Ctrl-C      Quit (confirm)", INK, false),
-    ];
-    for (index, (line, color, bold)) in controls.iter().enumerate() {
-        queue_text_at(out, 38, 9 + index as u16, line, Some(*color), Some(SURFACE), *bold);
+fn draw_depot_detail(canvas: &mut Canvas, app: &App) {
+    let x = 61;
+    let y = 4;
+    let w = 37;
+    let h = 17;
+    canvas.fill(x + 1, y + 1, w - 2, h - 2, ' ', style_rgb(INK, SURFACE, false));
+    draw_box_border(canvas, x, y, w, h, BORDER, BG);
+    print_at(canvas, x + 2, y + 1, "GEAR DETAIL", GOLD, SURFACE, true);
+    let inner = w - 4;
+    if let Some(item) = app.depot[app.depot_cursor] {
+        print_at(
+            canvas,
+            x + 2,
+            y + 3,
+            &clip_chars(&item.name(), inner as usize),
+            item.rarity_color(),
+            SURFACE,
+            true,
+        );
+        print_at(
+            canvas,
+            x + 2,
+            y + 4,
+            &format!("{} · {}", item.category_name(), item.rarity_name()),
+            MUTED,
+            SURFACE,
+            false,
+        );
+        print_at(
+            canvas,
+            x + 2,
+            y + 5,
+            &format!("Form: {}", item.kind_name()),
+            MUTED,
+            SURFACE,
+            false,
+        );
+        if item.is_weapon() {
+            print_at(
+                canvas,
+                x + 2,
+                y + 7,
+                &format!("ATK +{}   DEF +{}", item.attack(), item.defense()),
+                INK,
+                SURFACE,
+                false,
+            );
+            print_at(
+                canvas,
+                x + 2,
+                y + 8,
+                &format!("SPD +{}%", item.speed() * 3),
+                INK,
+                SURFACE,
+                false,
+            );
+            print_at(canvas, x + 2, y + 9, "Adds +1 orbiting blade.", MINT, SURFACE, false);
+        } else {
+            print_at(
+                canvas,
+                x + 2,
+                y + 7,
+                &format!("HP +{}   DEF +{}", item.health(), item.defense()),
+                INK,
+                SURFACE,
+                false,
+            );
+            print_at(
+                canvas,
+                x + 2,
+                y + 8,
+                &format!("SPD +{}%", item.speed() * 3),
+                INK,
+                SURFACE,
+                false,
+            );
+            print_at(canvas, x + 2, y + 9, "Worn decor boosts the hunter.", MINT, SURFACE, false);
+        }
+        if item.worn {
+            print_at(canvas, x + 2, y + 12, "♥ Worn — active in the next Delve.", GOLD, SURFACE, false);
+        } else {
+            print_at(canvas, x + 2, y + 12, "Not worn — press E to equip.", DIM, SURFACE, false);
+        }
+    } else {
+        print_at(canvas, x + 2, y + 3, "Empty cubby.", MUTED, SURFACE, false);
+        print_at(canvas, x + 2, y + 5, "Clear Delves to earn loot.", DIM, SURFACE, false);
     }
-    queue_text_at(
-        out,
-        38,
-        17,
-        &format!(" Runs {}  ·  Cleared {}  ·  Weapons auto-fire", app.runs, app.victories),
-        Some(GOLD_BRIGHT),
-        Some(SURFACE),
+    if let Some(source) = app.depot_held {
+        print_at(
+            canvas,
+            x + 2,
+            y + 14,
+            &format!("Carrying cubby {} — Enter to place.", source + 1),
+            PINK,
+            SURFACE,
+            false,
+        );
+    }
+}
+
+fn draw_depot(canvas: &mut Canvas, app: &App) {
+    canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
+    fill_row(canvas, 0, BAR_BG);
+    print_at(canvas, 0, 0, " ✦ TERMPIRE · DEPOT ", GOLD, BAR_BG, true);
+    print_centered(
+        canvas,
+        0,
+        2,
+        COLS as i32,
+        "Arrange 12 cubbies — worn gear shapes the next Delve.",
+        MUTED,
+        BG,
         false,
     );
-    let message = clip_chars(&format!(" {}", app.message), 58);
-    queue_text_at(out, 38, 18, &message, Some(MUTED), Some(SURFACE), false);
+    for slot in 0..DEPOT_SLOTS {
+        draw_depot_slot(canvas, app, slot);
+    }
+    draw_depot_detail(canvas, app);
+    print_centered(
+        canvas,
+        0,
+        22,
+        COLS as i32,
+        &app.depot_message,
+        GOLD_BRIGHT,
+        BG,
+        false,
+    );
+    fill_row(canvas, 23, BAR_BG_ALT);
+    print_at(
+        canvas,
+        0,
+        23,
+        " WASD/Arrows Move · Enter Pick/Place · E Wear · X Drop · Esc Back ",
+        INK,
+        BAR_BG_ALT,
+        false,
+    );
+}
 
-    queue_text_centered(
-        out,
+fn draw_camp_content(canvas: &mut Canvas, app: &App) {
+    canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
+    let banner = render_banner(app.anim_time);
+    blit_pixels(canvas, &banner, 200, 0, 0, COLS as i32, 4);
+    print_centered(
+        canvas,
+        0,
+        5,
+        COLS as i32,
+        "✦ NIGHTFALL CAMP ✦",
+        GOLD_BRIGHT,
+        BG,
+        true,
+    );
+
+    let scene = render_camp_scene(app.anim_time);
+    blit_pixels(canvas, &scene, 60, 3, 8, 30, 11);
+    draw_box_border(canvas, 2, 7, 32, 13, BORDER, BG);
+
+    canvas.fill(37, 8, 60, 11, ' ', style_rgb(INK, SURFACE, false));
+    draw_box_border(canvas, 36, 7, 62, 13, BORDER, BG);
+    print_at(canvas, 38, 8, "CONTROLS", GOLD, SURFACE, true);
+    let controls = [
+        "Enter / B       Start a Delve run",
+        "WASD / Arrows   Move (held keys, diagonals)",
+        "Mouse           Click / drag to walk",
+        "P               Pause / resume",
+        "Esc             Flee / leave results",
+        "D / I           Open the Depot",
+        "H / ?           Help",
+        "Q / Ctrl-C      Quit (confirm)",
+    ];
+    for (index, line) in controls.iter().enumerate() {
+        print_at(canvas, 38, 9 + index as i32, line, INK, SURFACE, false);
+    }
+    let stats = format!(
+        " Runs {}  ·  Cleared {}  ·  Weapons auto-fire",
+        app.runs, app.victories
+    );
+    print_at(canvas, 38, 17, &stats, GOLD_BRIGHT, SURFACE, false);
+    let message = clip_chars(&format!(" {}", app.message), 58);
+    print_at(canvas, 38, 18, &message, MUTED, SURFACE, false);
+    print_centered(
+        canvas,
         0,
         21,
-        COLS,
+        COLS as i32,
         "The swarm gathers beyond the firelight. Survive a 15-second Delve.",
         MUTED,
         BG,
         false,
     );
-    queue_line(
-        out,
+    fill_row(canvas, 23, BAR_BG_ALT);
+    print_at(
+        canvas,
+        0,
         23,
         " Enter / B  start Delve   ·   H / ?  help   ·   Q / Ctrl-C  quit ",
         INK,
@@ -1893,65 +2579,66 @@ fn queue_camp_content(out: &mut Vec<u8>, app: &App) {
     );
 }
 
-fn queue_camp(out: &mut Vec<u8>, app: &App) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue_camp_content(out, app);
-    queue(out, &Command::EndSynchronizedUpdate);
+fn draw_camp(canvas: &mut Canvas, app: &App) {
+    draw_camp_content(canvas, app);
 }
 
-fn queue_help(out: &mut Vec<u8>) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue(out, &Command::Clear(ClearType::All));
-    for row in 4..TOTAL_ROWS {
-        queue_line(out, row as u16, "", INK, BG, false);
-    }
-    queue_banner(out);
-    queue_text_centered(out, 0, 5, COLS, "✦ TERMPIRE · HELP ✦", GOLD_BRIGHT, BG, true);
-    queue_fill_cells(out, 9, 8, 82, 11, SURFACE);
-    queue_box_border(out, 8, 7, 84, 13, BORDER, BG);
-    queue_text_at(out, 10, 8, "CONTROLS", Some(GOLD), Some(SURFACE), true);
+fn draw_help(canvas: &mut Canvas, time: f64) {
+    canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
+    let banner = render_banner(time);
+    blit_pixels(canvas, &banner, 200, 0, 0, COLS as i32, 4);
+    print_centered(
+        canvas,
+        0,
+        5,
+        COLS as i32,
+        "✦ TERMPIRE · HELP ✦",
+        GOLD_BRIGHT,
+        BG,
+        true,
+    );
+    canvas.fill(9, 8, 82, 13, ' ', style_rgb(INK, SURFACE, false));
+    draw_box_border(canvas, 8, 7, 84, 15, BORDER, BG);
+    print_at(canvas, 10, 8, "CONTROLS", GOLD, SURFACE, true);
     let lines = [
         "  Enter / B       Start a Delve run",
         "  WASD / Arrows   Move in a Delve (held keys, diagonals)",
         "  Mouse           Click / drag to walk in a Delve",
         "  P               Pause / resume a Delve",
         "  Esc             Flee a Delve  ·  leave results",
+        "  D / I           Open the Depot  ·  arrange/wear gear",
         "  H / ?           Toggle this help",
         "  Q / Ctrl-C      Quit (with confirmation)",
         "",
         "THE DELVE",
         "  Survive 15 seconds while blades and homing bolts auto-attack.",
+        "  Gems score, hearts heal. Keyboard movement overrides click/drag.",
     ];
     for (index, line) in lines.iter().enumerate() {
         let bold = *line == "THE DELVE";
         let color = if bold { GOLD } else { INK };
-        queue_text_at(out, 10, 9 + index as u16, line, Some(color), Some(SURFACE), bold);
+        print_at(canvas, 10, 9 + index as i32, line, color, SURFACE, bold);
     }
-    queue_text_at(
-        out,
-        10,
-        19,
-        "  Gems score, hearts heal. Keyboard movement overrides click/drag.",
-        Some(MUTED),
-        Some(SURFACE),
-        false,
-    );
-    queue_line(out, 23, " H / Esc / Enter  back   ·   Q  quit ", INK, BAR_BG_ALT, false);
-    queue(out, &Command::EndSynchronizedUpdate);
+    fill_row(canvas, 23, BAR_BG_ALT);
+    print_at(canvas, 0, 23, " H / Esc / Enter  back   ·   Q  quit ", INK, BAR_BG_ALT, false);
 }
 
-fn queue_confirm_quit(out: &mut Vec<u8>, app: &App) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue_camp_content(out, app);
-    // Centered paper dialog over the camp.
-    queue_fill_cells(out, 23, 9, 54, 7, PAPER);
-    queue_box_border(out, 22, 8, 56, 9, EDGE_PINK, PAPER);
-    queue_text_centered(out, 23, 10, 54, "Quit Termpire-Rattle?", PINK_DARK, PAPER, true);
-    queue_text_centered(
-        out,
+fn draw_confirm_quit(canvas: &mut Canvas, app: &App) {
+    draw_camp_content(canvas, app);
+    canvas.fill(23, 9, 54, 7, ' ', style_rgb(PAPER_INK, PAPER, false));
+    draw_box_border(canvas, 22, 8, 56, 9, EDGE_PINK, PAPER);
+    print_centered(
+        canvas,
+        23,
+        10,
+        54,
+        "Quit Termpire-Rattle?",
+        PINK_DARK,
+        PAPER,
+        true,
+    );
+    print_centered(
+        canvas,
         23,
         12,
         54,
@@ -1960,8 +2647,8 @@ fn queue_confirm_quit(out: &mut Vec<u8>, app: &App) {
         PAPER,
         false,
     );
-    queue_text_centered(
-        out,
+    print_centered(
+        canvas,
         23,
         14,
         54,
@@ -1970,41 +2657,32 @@ fn queue_confirm_quit(out: &mut Vec<u8>, app: &App) {
         PAPER,
         true,
     );
-    queue(out, &Command::EndSynchronizedUpdate);
 }
 
-fn queue_too_small(out: &mut Vec<u8>, cols: u16, rows: u16) {
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue(out, &Command::Clear(ClearType::All));
+fn draw_too_small(canvas: &mut Canvas) {
+    canvas.clear(Cell::colored(' ', Color::Reset, BG.color(), false));
+    let w = canvas.width() as i32;
+    let h = canvas.height() as i32;
+    let start = (h - 3).max(0) / 2;
     let lines = [
         ("Terminal too small", GOLD_BRIGHT, true),
         ("Need at least 100 × 24 cells.", INK, false),
         ("Resize the terminal to continue.", MUTED, false),
     ];
-    let total_rows = rows as usize;
-    let total_cols = cols as usize;
-    let start = total_rows.saturating_sub(3) / 2;
-    for index in 0..3 {
-        let row = start + index;
-        if row < total_rows {
-            let (text, color, bold) = lines[index];
-            let used = text.chars().count();
-            let col = total_cols.saturating_sub(used) / 2;
-            queue_text_at(out, col as u16, row as u16, text, Some(color), None, bold);
+    for (index, (text, color, bold)) in lines.iter().enumerate() {
+        let row = start + index as i32;
+        if row < h {
+            print_centered(canvas, 0, row, w, text, *color, BG, *bold);
         }
     }
-    queue(out, &Command::EndSynchronizedUpdate);
 }
 
-fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
-    let background = render_result_background(g.won);
-    out.clear();
-    queue(out, &Command::BeginSynchronizedUpdate);
-    queue_quadrant_region(out, &background, 200, 0, 0, COLS, TOTAL_ROWS);
-    // Inner paper panel.
-    queue_fill_cells(out, 9, 5, 82, 16, PAPER);
-    queue_box_border(out, 8, 4, 84, 18, EDGE_PINK, PAPER);
+fn draw_result(canvas: &mut Canvas, app: &App, time: f64) {
+    let g = &app.game;
+    let background = render_result_background(g.won, time);
+    blit_pixels(canvas, &background, 200, 0, 0, COLS as i32, TOTAL_ROWS as i32);
+    canvas.fill(9, 5, 82, 16, ' ', style_rgb(PAPER_INK, PAPER, false));
+    draw_box_border(canvas, 8, 4, 84, 18, EDGE_PINK, PAPER);
     let accent = if g.won { PINK_DARK } else { CORAL };
     let title = if g.won {
         "✦ DELVE CLEARED ✦"
@@ -2016,23 +2694,34 @@ fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
     } else {
         "The swarm closed in. Rest by the fire and try again."
     };
-    let loot_line = if g.won {
-        "Loot revealed: Dreaming Bow (Epic)  ·  Eternal Chime (Legendary)"
+    let loot_line = if !app.last_loot.is_empty() {
+        let mut text = String::from("Loot revealed: ");
+        for (index, item) in app.last_loot.iter().enumerate() {
+            if index > 0 {
+                text.push_str("  ·  ");
+            }
+            text.push_str(&format!("{} ({})", item.name(), item.rarity_name()));
+        }
+        text
+    } else if app.last_loot_full {
+        "Depot is full! Discard gear to make room.".to_string()
+    } else if g.won {
+        "No loot found this time.".to_string()
     } else {
-        "The fire still burns. Return to camp and roll again."
+        "No loot this run. Return to camp and roll again.".to_string()
     };
-    queue_text_centered(out, 9, 9, 82, title, accent, PAPER, true);
-    queue_text_centered(out, 9, 12, 82, subtitle, PAPER_INK, PAPER, false);
+    print_centered(canvas, 9, 9, 82, title, accent, PAPER, true);
+    print_centered(canvas, 9, 12, 82, subtitle, PAPER_INK, PAPER, false);
     let stats = format!(
         "{} kills  ·  {} points  ·  {:.1}s survived",
         g.kills,
         g.score,
         g.time.min(RUN_SECONDS)
     );
-    queue_text_centered(out, 9, 15, 82, &stats, PAPER_INK, PAPER, true);
-    queue_text_centered(out, 9, 17, 82, loot_line, GOLD_DARK, PAPER, false);
-    queue_text_centered(
-        out,
+    print_centered(canvas, 9, 15, 82, &stats, PAPER_INK, PAPER, true);
+    print_centered(canvas, 9, 17, 82, &clip_chars(&loot_line, 78), GOLD_DARK, PAPER, false);
+    print_centered(
+        canvas,
         9,
         19,
         82,
@@ -2041,31 +2730,55 @@ fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
         PAPER,
         false,
     );
-    queue_fill_cells(out, 0, 23, COLS as u16, 1, BAR_BG_ALT);
-    queue_text_centered(out, 0, 23, COLS, "Enter / Esc / Space  return to camp", INK, BAR_BG_ALT, false);
-    queue(out, &Command::EndSynchronizedUpdate);
+    fill_row(canvas, 23, BAR_BG_ALT);
+    print_centered(
+        canvas,
+        0,
+        23,
+        COLS as i32,
+        "Enter / Esc / Space  return to camp",
+        INK,
+        BAR_BG_ALT,
+        false,
+    );
 }
 
-fn render_app(out: &mut Vec<u8>, app: &mut App, cols: u16, rows: u16) -> io::Result<()> {
+fn draw_battle(canvas: &mut Canvas, g: &Game, paused: bool) {
+    draw_header(canvas, g);
+    let fb = render_world(g);
+    blit_pixels(canvas, &fb, FB_W, 0, 1, COLS as i32, SCENE_ROWS as i32);
+    draw_footer(canvas, g, paused);
+}
+
+fn render_app(
+    app: &mut App,
+    screen: &mut Screen,
+    canvas: &mut Canvas,
+    cols: u16,
+    rows: u16,
+) -> io::Result<usize> {
+    if app.force_clear {
+        screen.invalidate();
+        app.force_clear = false;
+    }
     let too_small = cols < COLS as u16 || rows < TOTAL_ROWS as u16;
     if too_small {
-        queue_too_small(out, cols, rows);
-    } else {
-        match app.mode {
-            Mode::Camp => queue_camp(out, app),
-            Mode::Help => queue_help(out),
-            Mode::ConfirmQuit => queue_confirm_quit(out, app),
-            Mode::Battle => {
-                let fb = render_world(&app.game);
-                let clear_first = app.force_clear;
-                queue_frame(out, &app.game, &fb, app.paused, clear_first);
-            }
-            Mode::Result => queue_end_card(out, &app.game),
-        }
+        let mut small = Canvas::new(cols as usize, rows as usize);
+        draw_too_small(&mut small);
+        app.dirty = false;
+        return screen.present(&small);
     }
-    app.force_clear = false;
+    canvas.clear(Cell::default());
+    match app.mode {
+        Mode::Camp => draw_camp(canvas, app),
+        Mode::Help => draw_help(canvas, app.anim_time),
+        Mode::ConfirmQuit => draw_confirm_quit(canvas, app),
+        Mode::Depot => draw_depot(canvas, app),
+        Mode::Battle => draw_battle(canvas, &app.game, app.paused),
+        Mode::Result => draw_result(canvas, app, app.anim_time),
+    }
     app.dirty = false;
-    flush(out)
+    screen.present(canvas)
 }
 
 // ── Input operations (camp, help, confirm, battle, result, mouse, resize) ───
@@ -2124,6 +2837,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     match app.mode {
         Mode::Camp => match key.code {
             KeyCode::Enter | KeyCode::Char('b') | KeyCode::Char('B') => app.start_delve(),
+            KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Char('i') | KeyCode::Char('I') => {
+                app.open_depot();
+            }
             KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Char('?') => {
                 app.mode = Mode::Help;
             }
@@ -2142,12 +2858,38 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             _ => {}
         },
         Mode::ConfirmQuit => match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => app.quit = true,
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                app.save_now();
+                app.quit = true;
+            }
             KeyCode::Char('n')
             | KeyCode::Char('N')
             | KeyCode::Char('q')
             | KeyCode::Char('Q')
             | KeyCode::Esc => app.cancel_confirm(),
+            _ => {}
+        },
+        Mode::Depot => match key.code {
+            KeyCode::Left | KeyCode::Char('a') | KeyCode::Char('A') => app.depot_move(-1, 0),
+            KeyCode::Right | KeyCode::Char('d') | KeyCode::Char('D') => app.depot_move(1, 0),
+            KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('W') => app.depot_move(0, -1),
+            KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('S') => app.depot_move(0, 1),
+            KeyCode::Enter | KeyCode::Char(' ') => app.depot_confirm(),
+            KeyCode::Char('e') | KeyCode::Char('E') => app.depot_equip(),
+            KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Delete | KeyCode::Backspace => {
+                app.depot_discard();
+            }
+            KeyCode::Esc
+            | KeyCode::Char('b')
+            | KeyCode::Char('B')
+            | KeyCode::Char('i')
+            | KeyCode::Char('I') => {
+                if app.depot_held.take().is_some() {
+                    app.depot_message = "Put the item back.".to_string();
+                } else {
+                    app.leave_depot("Depot arranged.");
+                }
+            }
             _ => {}
         },
         Mode::Battle => match key.code {
@@ -2208,7 +2950,8 @@ fn wait_until(reader: &mut EventReader, app: &mut App, deadline: Instant) -> io:
 fn run_app(reader: &mut EventReader) -> io::Result<()> {
     let mut app = App::new();
     let frame_delay = Duration::from_millis(1000 / FPS as u64);
-    let mut screen: Vec<u8> = Vec::with_capacity(128 * 1024);
+    let mut screen = Screen::new(COLS, TOTAL_ROWS);
+    let mut canvas = Canvas::new(COLS, TOTAL_ROWS);
     let mut last_size = (0u16, 0u16);
 
     while !app.quit {
@@ -2230,7 +2973,8 @@ fn run_app(reader: &mut EventReader) -> io::Result<()> {
                 }
             }
             if app.mode == Mode::Battle {
-                render_app(&mut screen, &mut app, cols, rows)?;
+                app.anim_time += DT;
+                let _ = render_app(&mut app, &mut screen, &mut canvas, cols, rows)?;
                 let deadline = frame_start + frame_delay;
                 wait_until(reader, &mut app, deadline)?;
                 continue;
@@ -2238,10 +2982,15 @@ fn run_app(reader: &mut EventReader) -> io::Result<()> {
         }
 
         if app.dirty || app.mode == Mode::Battle || too_small {
-            render_app(&mut screen, &mut app, cols, rows)?;
+            let _ = render_app(&mut app, &mut screen, &mut canvas, cols, rows)?;
         }
-        if !app.quit && reader.poll(Some(Duration::from_millis(100)))? {
-            pump_events(reader, &mut app)?;
+        if !app.quit {
+            if reader.poll(Some(Duration::from_millis(100)))? {
+                pump_events(reader, &mut app)?;
+            } else if app.mode == Mode::Camp || app.mode == Mode::Result {
+                app.anim_time += 0.1;
+                app.dirty = true;
+            }
         }
     }
     Ok(())
@@ -2249,26 +2998,13 @@ fn run_app(reader: &mut EventReader) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let mut reader = EventReader::new()?;
-    let mut raw = RawMode::enable()?;
-    execute(&[
-        Command::EnterAlternateScreen,
-        Command::SetTitle("Termpire-Rattle".to_string()),
-        Command::EnableMouseCapture,
-        Command::PushKeyboardEnhancementFlags(
-            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
-        ),
-        Command::Hide,
-        Command::Clear(ClearType::All),
-    ])?;
-    let result = run_app(&mut reader);
-    let _ = execute(&[
-        Command::PopKeyboardEnhancementFlags,
-        Command::DisableMouseCapture,
-        Command::ResetColor,
-        Command::Show,
-        Command::LeaveAlternateScreen,
-    ]);
-    let _ = raw.restore();
-    result
+    let _session = TerminalSession::enter(
+        TerminalOptions::new()
+            .alternate_screen(true)
+            .mouse_capture(true)
+            .keyboard_enhancement(true)
+            .hide_cursor(true)
+            .title("Termpire-Rattle"),
+    )?;
+    run_app(&mut reader)
 }
