@@ -1,15 +1,17 @@
 //! Termpire-Rattle — a pure-Rattle bullet-heaven survivor demo.
 //!
-//! Inspired by Termpire: an auto-playing Delve with a kiting hero, chasing
-//! swarms, orbiting blades, auto-fired bolts, pickups, a live HUD and a loot
-//! celebration card. Everything renders to the terminal with half-block cells.
+//! Inspired by Termpire: a camp screen, an interactive Delve with held
+//! WASD/arrow movement and click/drag steer-to-target, chasing swarms, orbiting
+//! blades, auto-fired bolts, pickups, a live HUD, pause/flee and a loot/result
+//! card. Everything renders to the terminal with half-block cells.
 //!
 //! Run:
 //!   rattle-run --release .
 //!
 //! Terminal I/O is provided by the bundled `ratterm` module (`src/ratterm.rt`):
-//! raw mode, alternate screen, synchronized updates, buffered ANSI command
-//! encoding and keyboard input (`q`/Esc/Ctrl-C quit, `p`/Space pause).
+//! raw mode, alternate screen, mouse capture, keyboard enhancement flags,
+//! synchronized updates, buffered ANSI command encoding, keyboard/mouse/resize
+//! events, and a held-direction input helper for modern and legacy terminals.
 
 #![dialect(Rust)]
 
@@ -28,8 +30,8 @@ const TOTAL_ROWS: usize = SCENE_ROWS + 2;
 const FPS: u32 = 30;
 const DT: f64 = 1.0 / FPS as f64;
 const RUN_SECONDS: f64 = 15.0;
-const RUN_FRAMES: usize = (RUN_SECONDS * FPS as f64) as usize;
 const VIEW_SCALE: f64 = 2.25;
+const DEFAULT_SEED: u64 = 0xD31B_0001_CAFE_BABE;
 
 #[derive(Clone, Copy)]
 struct Rng {
@@ -108,6 +110,7 @@ struct Game {
     fire_timer: f64,
     hit_cd: f64,
     flash: f64,
+    move_target: Option<(f64, f64)>,
     enemies: Vec<Enemy>,
     bolts: Vec<Bolt>,
     pickups: Vec<Pickup>,
@@ -117,7 +120,7 @@ struct Game {
 }
 
 impl Game {
-    fn new() -> Self {
+    fn new(seed: u64) -> Self {
         Game {
             hx: 0.0,
             hy: 0.0,
@@ -130,11 +133,12 @@ impl Game {
             fire_timer: 0.15,
             hit_cd: 0.0,
             flash: 0.0,
+            move_target: None,
             enemies: Vec::new(),
             bolts: Vec::new(),
             pickups: Vec::new(),
             particles: Vec::new(),
-            rng: Rng::new(0xD31B_0001_CAFE_BABE),
+            rng: Rng::new(seed),
             won: true,
         }
     }
@@ -211,14 +215,48 @@ impl Game {
         }
     }
 
-    fn update(&mut self) {
+    fn set_move_target(&mut self, x: f64, y: f64) {
+        if !self.finished() {
+            self.move_target = Some((x, y));
+        }
+    }
+
+    fn clear_move_target(&mut self) {
+        self.move_target = None;
+    }
+
+    fn update(&mut self, input_x: f64, input_y: f64) {
         self.time += DT;
         self.hit_cd = (self.hit_cd - DT).max(0.0);
         self.flash = (self.flash - DT).max(0.0);
 
-        // Scripted kite path: a drifting figure-eight that keeps the swarm moving.
-        let vx = (self.time * 0.82).cos() * 5.2 + (self.time * 1.9).sin() * 1.4;
-        let vy = (self.time * 1.12).sin() * 4.2 + (self.time * 0.47).cos() * 1.5;
+        // Held keyboard input overrides click/drag movement immediately, like
+        // Termpire's Rust battle loop. With no input the hero holds position.
+        let (vx, vy) = if input_x != 0.0 || input_y != 0.0 {
+            self.move_target = None;
+            let len = (input_x * input_x + input_y * input_y).sqrt();
+            let (nx, ny) = if len > 1.0 {
+                (input_x / len, input_y / len)
+            } else {
+                (input_x, input_y)
+            };
+            (nx * 12.0, ny * 12.0)
+        } else if let Some((target_x, target_y)) = self.move_target {
+            let dx = target_x - self.hx;
+            let dy = target_y - self.hy;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let step = 12.0 * DT;
+            if distance <= step.max(1e-6) {
+                self.hx = target_x;
+                self.hy = target_y;
+                self.move_target = None;
+                (0.0, 0.0)
+            } else {
+                (dx / distance * 12.0, dy / distance * 12.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
         self.hx += vx * DT;
         self.hy += vy * DT;
 
@@ -568,6 +606,14 @@ fn render_world(g: &Game) -> Vec<u8> {
         }
     }
 
+    // Click / drag movement destination.
+    if let Some((tx, ty)) = g.move_target {
+        let sx = ((tx - g.hx) * VIEW_SCALE + cx).round() as i32;
+        let sy = ((ty - g.hy) * VIEW_SCALE + cy).round() as i32;
+        draw_diamond(&mut fb, sx, sy, 2, 246);
+        plot(&mut fb, sx, sy, 230);
+    }
+
     // Pickups (late update wins ties by drawing after ground, before actors).
     for p in &g.pickups {
         let sx = ((p.x - g.hx) * VIEW_SCALE + cx).round() as i32;
@@ -646,7 +692,38 @@ fn header_text(g: &Game) -> String {
     format!("{}{}{}", left, " ".repeat(gap), right)
 }
 
-fn queue_footer(out: &mut Vec<u8>, g: &Game) {
+fn pad_to(text: &str, width: usize) -> String {
+    let used = text.chars().count();
+    if used >= width {
+        text.to_string()
+    } else {
+        format!("{}{}", text, " ".repeat(width - used))
+    }
+}
+
+fn queue_styled_line(
+    out: &mut Vec<u8>,
+    row: u16,
+    text: &str,
+    fg: Option<Color>,
+    bg: Option<Color>,
+    bold: bool,
+) {
+    let mut style = Style::new();
+    if let Some(color) = fg {
+        style = style.fg(color);
+    }
+    if let Some(color) = bg {
+        style = style.bg(color);
+    }
+    if bold {
+        style = style.bold();
+    }
+    queue(out, &Command::MoveTo(0, row));
+    queue(out, &Command::PrintStyled(styled(&pad_to(text, COLS), style)));
+}
+
+fn queue_footer(out: &mut Vec<u8>, g: &Game, paused: bool) {
     let hp_ratio = clamp(g.hp / g.max_hp, 0.0, 1.0);
     let filled = (hp_ratio * 10.0).round() as usize;
     let hp_bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
@@ -657,11 +734,14 @@ fn queue_footer(out: &mut Vec<u8>, g: &Game) {
     } else {
         Color::AnsiValue(203)
     };
-    let right_plain = format!(
-        " 2 blades · 1 bolt · {} enemies · {} pickups ",
-        g.enemies.len(),
-        g.pickups.len()
-    );
+    let right_plain = if paused {
+        " PAUSED · P resume · Esc flee ".to_string()
+    } else {
+        format!(
+            " WASD/arrows/click move · Esc flee · P pause · {} enemies ",
+            g.enemies.len()
+        )
+    };
     let plain_left_len = " HP ██████████ 100/100 ".chars().count();
     let gap = if COLS > plain_left_len + right_plain.chars().count() {
         COLS - plain_left_len - right_plain.chars().count()
@@ -709,9 +789,19 @@ fn queue_scene(out: &mut Vec<u8>, fb: &[u8], cell: &Command) {
     }
 }
 
-fn queue_frame(out: &mut Vec<u8>, g: &Game, fb: &[u8], cell: &Command) {
+fn queue_frame(
+    out: &mut Vec<u8>,
+    g: &Game,
+    fb: &[u8],
+    cell: &Command,
+    paused: bool,
+    clear_first: bool,
+) {
     out.clear();
     queue(out, &Command::BeginSynchronizedUpdate);
+    if clear_first {
+        queue(out, &Command::Clear(ClearType::All));
+    }
     queue(out, &Command::MoveTo(0, 0));
     queue(
         out,
@@ -724,7 +814,7 @@ fn queue_frame(out: &mut Vec<u8>, g: &Game, fb: &[u8], cell: &Command) {
         )),
     );
     queue_scene(out, fb, cell);
-    queue_footer(out, g);
+    queue_footer(out, g, paused);
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
@@ -739,6 +829,422 @@ fn center_pad(text: &str, width: usize) -> String {
     }
 }
 
+// ── Interaction modes, like Rust Termpire's App ─────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Camp,
+    Help,
+    ConfirmQuit,
+    Battle,
+    Result,
+}
+
+struct App {
+    game: Game,
+    mode: Mode,
+    confirm_return: Mode,
+    paused: bool,
+    reliable_release: bool,
+    input: DirectionInput,
+    message: String,
+    runs: u32,
+    victories: u32,
+    quit: bool,
+    dirty: bool,
+    force_clear: bool,
+}
+
+impl App {
+    fn new() -> Self {
+        App {
+            game: Game::new(DEFAULT_SEED),
+            mode: Mode::Camp,
+            confirm_return: Mode::Camp,
+            paused: false,
+            reliable_release: false,
+            input: DirectionInput::new(),
+            message: "Light the fire and begin a Delve.".to_string(),
+            runs: 0,
+            victories: 0,
+            quit: false,
+            dirty: true,
+            force_clear: false,
+        }
+    }
+
+    fn start_delve(&mut self) {
+        let seed = DEFAULT_SEED ^ (self.runs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.game = Game::new(seed);
+        self.runs += 1;
+        self.mode = Mode::Battle;
+        self.paused = false;
+        self.input.clear();
+        self.message.clear();
+        self.dirty = true;
+    }
+
+    fn finish_delve(&mut self) {
+        if self.game.won {
+            self.victories += 1;
+            self.message = format!(
+                "Delve cleared · {} kills · {} points · {:.1}s",
+                self.game.kills,
+                self.game.score,
+                self.game.time.min(RUN_SECONDS)
+            );
+        } else {
+            self.message = format!(
+                "The night won after {} kills · {} points · {:.1}s",
+                self.game.kills,
+                self.game.score,
+                self.game.time.min(RUN_SECONDS)
+            );
+        }
+        self.mode = Mode::Result;
+        self.paused = false;
+        self.input.clear();
+        self.dirty = true;
+    }
+
+    fn leave_battle(&mut self, message: &str) {
+        self.mode = Mode::Camp;
+        self.paused = false;
+        self.input.clear();
+        self.message = message.to_string();
+        self.dirty = true;
+        self.force_clear = true;
+    }
+
+    fn open_confirm(&mut self) {
+        if self.mode != Mode::ConfirmQuit {
+            self.confirm_return = self.mode;
+            self.mode = Mode::ConfirmQuit;
+            self.dirty = true;
+        }
+    }
+
+    fn cancel_confirm(&mut self) {
+        self.mode = self.confirm_return;
+        self.dirty = true;
+    }
+
+    fn interrupt(&mut self) {
+        match self.mode {
+            Mode::ConfirmQuit => self.quit = true,
+            Mode::Battle => {
+                self.leave_battle("Fled the Delve.");
+                self.open_confirm();
+            }
+            Mode::Result => {
+                self.mode = Mode::Camp;
+                self.input.clear();
+                self.open_confirm();
+            }
+            _ => self.open_confirm(),
+        }
+    }
+}
+
+fn queue_camp(out: &mut Vec<u8>, app: &App) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::Clear(ClearType::All));
+    queue_styled_line(
+        out,
+        0,
+        " ✦ TERMPIRE · NIGHTFALL CAMP ",
+        Some(Color::AnsiValue(230)),
+        Some(Color::AnsiValue(54)),
+        true,
+    );
+    queue_styled_line(
+        out,
+        2,
+        &center_pad("✦ NIGHTFALL CAMP ✦", COLS),
+        Some(Color::AnsiValue(220)),
+        None,
+        true,
+    );
+    queue_styled_line(
+        out,
+        4,
+        &center_pad(
+            "The swarm gathers beyond the firelight. Survive a 15-second Delve.",
+            COLS,
+        ),
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(out, 6, " CONTROLS", Some(Color::AnsiValue(220)), None, true);
+    queue_styled_line(
+        out,
+        7,
+        "   Enter / B       Start a Delve run",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        8,
+        "   WASD / Arrows   Move in a Delve (hold for continuous steering)",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        9,
+        "   Mouse           Click or drag to walk in a Delve",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        10,
+        "   P               Pause / resume a Delve",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        11,
+        "   Esc             Flee a Delve  ·  leave results",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        12,
+        "   H / ?           Help",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        13,
+        "   Q / Ctrl-C      Quit (with confirmation)",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        15,
+        &format!(
+            " Runs {}   ·   Delves cleared {}   ·   Weapons auto-fire",
+            app.runs, app.victories
+        ),
+        Some(Color::AnsiValue(228)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        17,
+        &format!(" {}", app.message),
+        Some(Color::AnsiValue(228)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        23,
+        " Enter / B  start Delve   ·   H / ?  help   ·   Q / Ctrl-C  quit ",
+        Some(Color::AnsiValue(250)),
+        Some(Color::AnsiValue(54)),
+        false,
+    );
+    queue(out, &Command::EndSynchronizedUpdate);
+}
+
+fn queue_help(out: &mut Vec<u8>) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::Clear(ClearType::All));
+    queue_styled_line(
+        out,
+        0,
+        " ✦ TERMPIRE · HELP ",
+        Some(Color::AnsiValue(230)),
+        Some(Color::AnsiValue(54)),
+        true,
+    );
+    queue_styled_line(out, 2, " CONTROLS", Some(Color::AnsiValue(220)), None, true);
+    queue_styled_line(
+        out,
+        4,
+        "   Enter / B       Start a Delve run",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        5,
+        "   WASD / Arrows   Move in a Delve",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        6,
+        "   Mouse           Click / drag to walk in a Delve",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        7,
+        "   P               Pause / resume a Delve",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        8,
+        "   Esc             Flee a Delve  ·  leave results",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        9,
+        "   H / ?           Toggle this help",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        10,
+        "   Q / Ctrl-C      Quit (with confirmation)",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(out, 13, " THE DELVE", Some(Color::AnsiValue(220)), None, true);
+    queue_styled_line(
+        out,
+        15,
+        "   Survive 15 seconds while orbiting blades and homing bolts auto-attack.",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        16,
+        "   Kills drop gems for score and hearts for health. Clear the Delve for loot.",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        17,
+        "   Keyboard movement overrides click-to-move immediately.",
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        23,
+        " H / Esc / Enter  back   ·   Q  quit ",
+        Some(Color::AnsiValue(250)),
+        Some(Color::AnsiValue(54)),
+        false,
+    );
+    queue(out, &Command::EndSynchronizedUpdate);
+}
+
+fn queue_confirm_quit(out: &mut Vec<u8>) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::Clear(ClearType::All));
+    queue_styled_line(
+        out,
+        0,
+        " ✦ TERMPIRE · QUIT ",
+        Some(Color::AnsiValue(230)),
+        Some(Color::AnsiValue(54)),
+        true,
+    );
+    queue_styled_line(
+        out,
+        9,
+        &center_pad("Quit Termpire-Rattle?", COLS),
+        Some(Color::AnsiValue(203)),
+        None,
+        true,
+    );
+    queue_styled_line(
+        out,
+        11,
+        &center_pad("The current Delve will be abandoned.", COLS),
+        Some(Color::AnsiValue(250)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        13,
+        &center_pad("Y / Enter  quit        N / Esc  keep playing", COLS),
+        Some(Color::AnsiValue(228)),
+        None,
+        false,
+    );
+    queue_styled_line(
+        out,
+        23,
+        " Y / Enter  quit   ·   N / Esc  back ",
+        Some(Color::AnsiValue(250)),
+        Some(Color::AnsiValue(54)),
+        false,
+    );
+    queue(out, &Command::EndSynchronizedUpdate);
+}
+
+fn queue_too_small(out: &mut Vec<u8>, cols: u16, rows: u16) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::Clear(ClearType::All));
+    let lines = [
+        ("Terminal too small", 228, true),
+        ("Need at least 100 × 24 cells.", 250, false),
+        ("Resize the terminal to continue.", 250, false),
+    ];
+    let total_rows = rows as usize;
+    let total_cols = cols as usize;
+    let start = total_rows.saturating_sub(3) / 2;
+    for index in 0..3 {
+        let row = start + index;
+        if row < total_rows {
+            let (text, color, bold) = lines[index];
+            let used = text.chars().count();
+            let col = total_cols.saturating_sub(used) / 2;
+            let mut style = Style::new().fg(Color::AnsiValue(color));
+            if bold {
+                style = style.bold();
+            }
+            queue(out, &Command::MoveTo(col as u16, row as u16));
+            queue(out, &Command::PrintStyled(styled(text, style)));
+        }
+    }
+    queue(out, &Command::EndSynchronizedUpdate);
+}
+
 fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
     let title = if g.won {
         "✦ DELVE CLEARED ✦"
@@ -748,7 +1254,7 @@ fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
     let subtitle = if g.won {
         "Loot revealed: Dreaming Bow (Epic) · Eternal Chime (Legendary)"
     } else {
-        "The swarm closed in. Roll a new hero and try again."
+        "The swarm closed in. Return to camp and try again."
     };
     let inner = COLS - 2;
     out.clear();
@@ -795,10 +1301,7 @@ fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
             let line = if row == 1 {
                 center_pad("✦ TERMPIRE · RATTLE DEMO ✦", COLS)
             } else if row == TOTAL_ROWS {
-                center_pad(
-                    "swipe-free auto-battler · 30 fps · 256-colour half-block cells",
-                    COLS,
-                )
+                center_pad("Enter / Esc / Space  return to camp", COLS)
             } else {
                 " ".repeat(COLS)
             };
@@ -809,89 +1312,203 @@ fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
     queue(out, &Command::EndSynchronizedUpdate);
 }
 
-fn handle_events(
-    reader: &mut EventReader,
-    paused: &mut bool,
-    quit: &mut bool,
-) -> io::Result<()> {
-    while let Some(event) = reader.try_read()? {
-        if !event.is_key_press() {
-            continue;
-        }
-        if let Event::Key(key) = event {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => *quit = true,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    *quit = true;
-                }
-                KeyCode::Char('p') | KeyCode::Char(' ') if key.modifiers.is_empty() => {
-                    *paused = !*paused;
-                }
-                _ => {}
+fn render_app(out: &mut Vec<u8>, app: &mut App, cell: &Command, cols: u16, rows: u16) -> io::Result<()> {
+    let too_small = cols < COLS as u16 || rows < TOTAL_ROWS as u16;
+    if too_small {
+        queue_too_small(out, cols, rows);
+    } else {
+        match app.mode {
+            Mode::Camp => queue_camp(out, app),
+            Mode::Help => queue_help(out),
+            Mode::ConfirmQuit => queue_confirm_quit(out),
+            Mode::Battle => {
+                let fb = render_world(&app.game);
+                let clear_first = app.force_clear;
+                queue_frame(out, &app.game, &fb, cell, app.paused, clear_first);
             }
+            Mode::Result => queue_end_card(out, &app.game),
         }
+    }
+    app.force_clear = false;
+    app.dirty = false;
+    flush(out)
+}
+
+// ── Input operations (camp, help, confirm, battle, result, mouse, resize) ───
+
+fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    if app.mode != Mode::Battle || app.game.finished() {
+        return;
+    }
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {}
+        _ => return,
+    }
+    let col = mouse.column as usize;
+    let row = mouse.row as usize;
+    // Scene occupies screen rows 1..=22 (row 0 is the HUD, row 23 the footer).
+    if col >= COLS || row < 1 || row > SCENE_ROWS {
+        return;
+    }
+    let scene_row = row - 1;
+    let cx = PIX_W as f64 * 0.5;
+    let cy = PIX_H as f64 * 0.5;
+    let pixel_x = col as f64;
+    let pixel_y = (scene_row * 2 + 1) as f64;
+    let world_x = app.game.hx + (pixel_x - cx) / VIEW_SCALE;
+    let world_y = app.game.hy + (pixel_y - cy) / VIEW_SCALE;
+    app.game.set_move_target(world_x, world_y);
+    app.input.clear();
+    app.dirty = true;
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) {
+    if key.kind == KeyEventKind::Release {
+        app.reliable_release = true;
+        app.input.release(key.code);
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.kind == KeyEventKind::Press
+            && (key.code == KeyCode::Char('c') || key.code == KeyCode::Char('C'))
+        {
+            app.interrupt();
+        }
+        return;
+    }
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        return;
+    }
+    let repeated = key.kind == KeyEventKind::Repeat;
+    if app.mode == Mode::Battle {
+        let _ = app.input.press(key.code, repeated, !app.reliable_release);
+    }
+    if repeated {
+        return;
+    }
+    app.dirty = true;
+    match app.mode {
+        Mode::Camp => match key.code {
+            KeyCode::Enter | KeyCode::Char('b') | KeyCode::Char('B') => app.start_delve(),
+            KeyCode::Char('h') | KeyCode::Char('H') | KeyCode::Char('?') => {
+                app.mode = Mode::Help;
+            }
+            KeyCode::Char('q') | KeyCode::Char('Q') => app.open_confirm(),
+            _ => {}
+        },
+        Mode::Help => match key.code {
+            KeyCode::Char('h')
+            | KeyCode::Char('H')
+            | KeyCode::Char('?')
+            | KeyCode::Esc
+            | KeyCode::Enter => {
+                app.mode = Mode::Camp;
+            }
+            KeyCode::Char('q') | KeyCode::Char('Q') => app.open_confirm(),
+            _ => {}
+        },
+        Mode::ConfirmQuit => match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => app.quit = true,
+            KeyCode::Char('n')
+            | KeyCode::Char('N')
+            | KeyCode::Char('q')
+            | KeyCode::Char('Q')
+            | KeyCode::Esc => app.cancel_confirm(),
+            _ => {}
+        },
+        Mode::Battle => match key.code {
+            KeyCode::Esc => app.leave_battle("Fled the Delve."),
+            KeyCode::Char('p') | KeyCode::Char('P') => app.paused = !app.paused,
+            _ => {}
+        },
+        Mode::Result => match key.code {
+            KeyCode::Enter
+            | KeyCode::Esc
+            | KeyCode::Char(' ')
+            | KeyCode::Char('b')
+            | KeyCode::Char('B')
+            | KeyCode::Char('d')
+            | KeyCode::Char('D') => {
+                app.mode = Mode::Camp;
+                app.input.clear();
+                app.force_clear = true;
+            }
+            _ => {}
+        },
+    }
+}
+
+fn handle_event(app: &mut App, event: Event) {
+    match event {
+        Event::Key(key) => handle_key(app, key),
+        Event::Mouse(mouse) => handle_mouse(app, mouse),
+        Event::Resize(_, _) => {
+            app.dirty = true;
+            app.force_clear = true;
+        }
+        Event::FocusGained | Event::FocusLost | Event::Paste(_) => {}
+    }
+}
+
+fn pump_events(reader: &mut EventReader, app: &mut App) -> io::Result<()> {
+    while let Some(event) = reader.try_read()? {
+        handle_event(app, event);
     }
     Ok(())
 }
 
-fn wait_until(
-    reader: &mut EventReader,
-    deadline: Instant,
-    paused: &mut bool,
-    quit: &mut bool,
-) -> io::Result<()> {
-    while !*quit {
+fn wait_until(reader: &mut EventReader, app: &mut App, deadline: Instant) -> io::Result<()> {
+    while !app.quit {
         let now = Instant::now();
         if now >= deadline {
             break;
         }
         let remaining = deadline.duration_since(now);
-        let wait = if remaining > Duration::from_millis(100) {
-            Duration::from_millis(100)
-        } else {
-            remaining
-        };
-        if reader.poll(Some(wait))? {
-            handle_events(reader, paused, quit)?;
+        if reader.poll(Some(remaining))? {
+            pump_events(reader, app)?;
         }
     }
     Ok(())
 }
 
-fn run_delve(reader: &mut EventReader) -> io::Result<()> {
-    let mut game = Game::new();
+fn run_app(reader: &mut EventReader) -> io::Result<()> {
+    let mut app = App::new();
     let frame_delay = Duration::from_millis(1000 / FPS as u64);
     let cell = Command::Print("▀".to_string());
-    let mut screen: Vec<u8> = Vec::with_capacity(24 * 1024);
-    let mut paused = false;
-    let mut quit = false;
-    let mut frame = 0usize;
+    let mut screen: Vec<u8> = Vec::with_capacity(32 * 1024);
+    let mut last_size = (0u16, 0u16);
 
-    while frame < RUN_FRAMES && !game.finished() && !quit {
-        if paused {
-            while paused && !quit {
-                if reader.poll(Some(Duration::from_millis(100)))? {
-                    handle_events(reader, &mut paused, &mut quit)?;
+    while !app.quit {
+        let (cols, rows) = terminal_size().unwrap_or((COLS as u16, TOTAL_ROWS as u16));
+        if (cols, rows) != last_size {
+            last_size = (cols, rows);
+            app.dirty = true;
+            app.force_clear = true;
+        }
+        let too_small = cols < COLS as u16 || rows < TOTAL_ROWS as u16;
+
+        if app.mode == Mode::Battle && !too_small {
+            if !app.paused {
+                let (ix, iy) = app.input.axes(DT, app.reliable_release, true);
+                app.game.update(ix, iy);
+                if app.game.finished() {
+                    app.finish_delve();
                 }
             }
+            if app.mode == Mode::Battle {
+                render_app(&mut screen, &mut app, &cell, cols, rows)?;
+                let deadline = Instant::now() + frame_delay;
+                wait_until(reader, &mut app, deadline)?;
+                continue;
+            }
         }
-        if quit || frame >= RUN_FRAMES || game.finished() {
-            break;
-        }
-        game.update();
-        let fb = render_world(&game);
-        queue_frame(&mut screen, &game, &fb, &cell);
-        flush(&screen)?;
-        frame += 1;
-        let deadline = Instant::now() + frame_delay;
-        wait_until(reader, deadline, &mut paused, &mut quit)?;
-    }
 
-    if !quit {
-        queue_end_card(&mut screen, &game);
-        flush(&screen)?;
-        let hold = Instant::now() + Duration::from_millis(2800);
-        wait_until(reader, hold, &mut paused, &mut quit)?;
+        if app.dirty || app.mode == Mode::Battle || too_small {
+            render_app(&mut screen, &mut app, &cell, cols, rows)?;
+        }
+        if !app.quit && reader.poll(Some(Duration::from_millis(100)))? {
+            pump_events(reader, &mut app)?;
+        }
     }
     Ok(())
 }
@@ -902,11 +1519,18 @@ fn main() -> io::Result<()> {
     execute(&[
         Command::EnterAlternateScreen,
         Command::SetTitle("Termpire-Rattle".to_string()),
+        Command::EnableMouseCapture,
+        Command::PushKeyboardEnhancementFlags(
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES,
+        ),
         Command::Hide,
         Command::Clear(ClearType::All),
     ])?;
-    let result = run_delve(&mut reader);
+    let result = run_app(&mut reader);
     let _ = execute(&[
+        Command::PopKeyboardEnhancementFlags,
+        Command::DisableMouseCapture,
         Command::ResetColor,
         Command::Show,
         Command::LeaveAlternateScreen,
