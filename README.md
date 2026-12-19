@@ -21,7 +21,7 @@ Rattle has no official binary releases yet. This demo was built and tested with 
 curl -fsSL https://raw.githubusercontent.com/mikamika06/rattleup/main/install.sh | sh
 export PATH="$HOME/.rattle/bin:$PATH"
 
-# Run it (needs a 100 × 24 terminal)
+# Run it (needs at least a 50 × 13 terminal; 100 × 24 shown in the GIF)
 rattle-run --release .
 ```
 
@@ -48,7 +48,20 @@ The game opens in **Nightfall Camp**. All operations are handled through `ratter
 | `H` / `?` | Camp/Help: toggle the help screen |
 | `Q` / `Ctrl-C` | Open quit confirmation (`Y`/`Enter` saves and quits, `N`/`Esc` returns) |
 
-The HUD/footer always shows the current operation hints, the HP bar, enemy count, and a `PAUSED` banner while paused. Resizing below 100 × 24 shows a clear "Terminal too small" screen; resizing back redraws the active screen.
+The HUD/footer always shows the current operation hints, the HP bar, enemy count, and a `PAUSED` banner while paused.
+
+### Live window resizing
+
+Terminal size is queried live on every frame (the same fix Termforge 0.1.1 made, where the terminal returned its cached last-presented size instead of the current size). When the dimensions change:
+
+- `ratterm::Screen` detects the new `Canvas` size and clears/redraws at the new cell grid.
+- `SIGWINCH` arrives through the `EventReader` signalfd to wake static screens immediately.
+- Every screen has full and compact responsive layouts down to **50 × 13**:
+  - Camp/Help switch from the banner + side-by-side panels to a compact single-panel layout.
+  - Depot switches from the 4×3 grid + detail panel to a compact grid with a selected-item summary line.
+  - Battle header/footer collapse their labels and HP bar; the 8-biome world renders into a virtual framebuffer and downsamples when the terminal is small so sprites stay proportional.
+  - Result card and quit dialog center and shrink to fit.
+- Resizing below 50 × 13 shows a centered "Terminal too small" screen; resizing back immediately restores the active screen with its state intact.
 
 ## 🎮 What happens in the Delve
 
@@ -71,7 +84,7 @@ The HUD/footer always shows the current operation hints, the HP bar, enemy count
 | Held movement | `DirectionInput`: independent holds with release events; legacy repeat/chord fallback; no ghost holds/opposite replace | Same state machine ported into `ratterm::DirectionInput`, including adaptive reliable-release detection and self-tests |
 | Mouse steering | Battle left click/drag maps cell coordinates through the camera to a world target; keyboard clears target | Same camera-to-world mapping and target marker; keyboard clears target |
 | Menu/state operations | `Camp`, `Help`, `ConfirmQuit`, `ConfirmNew`, `Depot`, `Battle`, `Recover` | `Camp`, `Help`, `ConfirmQuit`, `Depot`, `Battle`, `Result`; Enter/B start, D/I Depot, H/? help, Q/Ctrl-C confirm, Esc flee/back, P pause, result return |
-| Resize / minimum size | Live size query on each frame; minimum 50 × 13 with too-small message | Live size query + SIGWINCH event; minimum 100 × 24 with too-small message and redraw |
+| Resize / minimum size | Live size query on each frame; minimum 50 × 13 with too-small message | Live size query + SIGWINCH event + `Canvas::resize`/`Screen` clear-redraw; full/compact layouts for every screen; minimum 50 × 13 with zoomed virtual battle surface |
 | Gear / Depot / saves | 4×3 Depot, procedural items, equip/discard/swap, hero reroll, save/load/recovery | 4×3 Depot with 8×3 procedural forms, rarity markers, stats, worn gear affecting blades/HP/speed/bolt, loot drops, FNV checksum saves + backup recovery; no hero reroll, aura adjacency or separate recovery screen |
 | Run and rendering | 45-second Delve, gear-driven weapons, adaptive pacing, diff-cell encoder, GPU/Canvas/Kitty graphics | 15-second Delve, gear-driven blade count/bolt/HP/speed, 30 fps truecolor 2×2 quadrant renderer through `ratterm` `Canvas`/`Screen` diff encoding, 8 biome palettes, animated pixel-art camp/Depot/result backdrops |
 | Engine extras | F3 debug metrics, adaptive frame budgeting, Termforge shared renderer | Built-in parser/encoder/input/Canvas/Screen/Kitty self-test in `ratterm`; deterministic seeds per run; `TerminalSession` RAII cleanup |
@@ -82,7 +95,7 @@ The HUD/footer always shows the current operation hints, the HP bar, enemy count
 
 This repository is a **from-scratch Rattle sketch of the gameplay loop**, not a port or binding:
 
-- Implemented: camp/help/quit-confirm/Depot/result flows, held WASD/arrow movement with diagonals, click/drag steering with world target, pause/flee, resize guard, mouse capture, keyboard enhancement flags, cleanup, 4×3 Depot with procedural gear/wear/swap/discard, loot generation, checksummed saves with automatic backup recovery, diff-cell rendering through `ratterm::Screen`, and animated camp/result backdrops.
+- Implemented: camp/help/quit-confirm/Depot/result flows, held WASD/arrow movement with diagonals, click/drag steering with world target, pause/flee, live responsive resize layouts down to 50 × 13, mouse capture, keyboard enhancement flags, cleanup, 4×3 Depot with procedural gear/wear/swap/discard, loot generation, checksummed saves with automatic backup recovery, diff-cell rendering through `ratterm::Screen`, and animated camp/result backdrops.
 - Deliberately omitted: hero reroll, Depot adjacency aura bonuses and item-art variety beyond 8×3 forms, save-file selection UI, F3 debug metrics, Kitty native-image scene layers in the app (raw Kitty image commands exist in `ratterm`), GPU/EGL rasterization, adaptive frame budgeting, and Termforge's threaded engine loop.
 - It is deliberately deterministic and compact: a small std-only game plus the bundled single-file `ratterm` terminal layer. The pre-ratterm version was verified in Rattle's Rust-dialect safety mode; the interactive build trades that proof for raw-mode input (see the build note above).
 - The accompanying engine sketch is [termforge-rattle](https://github.com/KakiGit/termforge-rattle).
