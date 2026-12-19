@@ -5,14 +5,20 @@
 //! celebration card. Everything renders to the terminal with half-block cells.
 //!
 //! Run:
-//!   rattle-run src/main.rt
-//!   rattle-run --proved --release src/main.rt
+//!   rattle-run --release .
+//!
+//! Terminal I/O is provided by the bundled `ratterm` module (`src/ratterm.rt`):
+//! raw mode, alternate screen, synchronized updates, buffered ANSI command
+//! encoding and keyboard input (`q`/Esc/Ctrl-C quit, `p`/Space pause).
 
 #![dialect(Rust)]
 
-use std::io::{self, Write};
-use std::thread;
-use std::time::Duration;
+mod ratterm;
+
+use std::io;
+use std::time::{Duration, Instant};
+
+use ratterm::*;
 
 const COLS: usize = 100;
 const SCENE_ROWS: usize = 22;
@@ -625,40 +631,7 @@ fn render_world(g: &Game) -> Vec<u8> {
     fb
 }
 
-fn scene_string(fb: &[u8], fg_codes: &[String], bg_codes: &[String]) -> String {
-    let mut out = String::new();
-    for row in 0..SCENE_ROWS {
-        let cursor = row + 2;
-        out.push_str(&format!("\x1b[{cursor};1H"));
-        let mut prev_fg: i32 = -1;
-        let mut prev_bg: i32 = -1;
-        for x in 0..COLS {
-            let top = fb[(row * 2) * PIX_W + x] as i32;
-            let bottom = fb[(row * 2 + 1) * PIX_W + x] as i32;
-            if top != prev_fg {
-                out.push_str(&fg_codes[top as usize]);
-                prev_fg = top;
-            }
-            if bottom != prev_bg {
-                out.push_str(&bg_codes[bottom as usize]);
-                prev_bg = bottom;
-            }
-            out.push('▀');
-        }
-    }
-    out
-}
-
-fn pad_line(text: &str, width: usize) -> String {
-    let used = text.chars().count();
-    if used >= width {
-        text.to_string()
-    } else {
-        format!("{}{}", text, " ".repeat(width - used))
-    }
-}
-
-fn header(g: &Game) -> String {
+fn header_text(g: &Game) -> String {
     let left = " ✦ TERMPIRE · RATTLE DEMO";
     let wave = 1 + (g.time / 4.0) as u32;
     let right = format!(
@@ -670,55 +643,89 @@ fn header(g: &Game) -> String {
     );
     let used = left.chars().count() + right.chars().count();
     let gap = if COLS > used { COLS - used } else { 0 };
-    format!(
-        "\x1b[1;1H\x1b[0m\x1b[1m\x1b[48;5;54m\x1b[38;5;230m{}{}{}\x1b[0m",
-        left,
-        " ".repeat(gap),
-        right
-    )
+    format!("{}{}{}", left, " ".repeat(gap), right)
 }
 
-fn footer(g: &Game) -> String {
+fn queue_footer(out: &mut Vec<u8>, g: &Game) {
     let hp_ratio = clamp(g.hp / g.max_hp, 0.0, 1.0);
     let filled = (hp_ratio * 10.0).round() as usize;
     let hp_bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
     let hp_color = if hp_ratio > 0.5 {
-        "\x1b[38;5;77m"
+        Color::AnsiValue(77)
     } else if hp_ratio > 0.25 {
-        "\x1b[38;5;220m"
+        Color::AnsiValue(220)
     } else {
-        "\x1b[38;5;203m"
+        Color::AnsiValue(203)
     };
-    let left = format!(
-        "\x1b[48;5;236m\x1b[38;5;250m HP {} {}/{} ",
-        format!("{}{}", hp_color, hp_bar),
-        g.hp.ceil() as u32,
-        g.max_hp as u32
-    );
-    let right = format!(
-        "\x1b[38;5;250m 2 blades · 1 bolt · {} enemies · {} pickups ",
-        g.enemies.len(),
-        g.pickups.len()
-    );
-    // Width calculation ignores ANSI escapes; pad with plain spaces before reset.
-    let plain_left_len = format!(" HP ██████████ 100/100 ").chars().count();
     let right_plain = format!(
         " 2 blades · 1 bolt · {} enemies · {} pickups ",
         g.enemies.len(),
         g.pickups.len()
     );
+    let plain_left_len = " HP ██████████ 100/100 ".chars().count();
     let gap = if COLS > plain_left_len + right_plain.chars().count() {
         COLS - plain_left_len - right_plain.chars().count()
     } else {
         0
     };
-    format!(
-        "\x1b[{};1H\x1b[0m{}{}{}\x1b[0m",
-        TOTAL_ROWS,
-        left,
-        " ".repeat(gap),
-        right
-    )
+    queue(out, &Command::MoveTo(0, (TOTAL_ROWS - 1) as u16));
+    queue(out, &Command::SetBackgroundColor(Color::AnsiValue(236)));
+    queue(out, &Command::SetForegroundColor(Color::AnsiValue(250)));
+    queue(out, &Command::Print(" HP ".to_string()));
+    queue(out, &Command::SetForegroundColor(hp_color));
+    queue(out, &Command::Print(hp_bar));
+    queue(out, &Command::SetForegroundColor(Color::AnsiValue(250)));
+    queue(out, &Command::Print(format!(" {}/{} ", g.hp.ceil() as u32, g.max_hp as u32)));
+    queue(out, &Command::Print(" ".repeat(gap)));
+    queue(out, &Command::Print(right_plain));
+    queue(out, &Command::ResetColor);
+}
+
+fn queue_scene(out: &mut Vec<u8>, fb: &[u8], cell: &Command) {
+    for row in 0..SCENE_ROWS {
+        queue(out, &Command::MoveTo(0, (row + 1) as u16));
+        let mut prev_fg: i32 = -1;
+        let mut prev_bg: i32 = -1;
+        for x in 0..COLS {
+            let top = fb[(row * 2) * PIX_W + x] as i32;
+            let bottom = fb[(row * 2 + 1) * PIX_W + x] as i32;
+            if top != prev_fg || bottom != prev_bg {
+                let fg = if top != prev_fg {
+                    Some(Color::AnsiValue(top as u8))
+                } else {
+                    None
+                };
+                let bg = if bottom != prev_bg {
+                    Some(Color::AnsiValue(bottom as u8))
+                } else {
+                    None
+                };
+                queue(out, &Command::SetColors(Colors { foreground: fg, background: bg }));
+                prev_fg = top;
+                prev_bg = bottom;
+            }
+            queue(out, cell);
+        }
+    }
+}
+
+fn queue_frame(out: &mut Vec<u8>, g: &Game, fb: &[u8], cell: &Command) {
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::MoveTo(0, 0));
+    queue(
+        out,
+        &Command::PrintStyled(styled(
+            &header_text(g),
+            Style::new()
+                .fg(Color::AnsiValue(230))
+                .bg(Color::AnsiValue(54))
+                .bold(),
+        )),
+    );
+    queue_scene(out, fb, cell);
+    queue_footer(out, g);
+    queue(out, &Command::EndSynchronizedUpdate);
 }
 
 fn center_pad(text: &str, width: usize) -> String {
@@ -732,7 +739,7 @@ fn center_pad(text: &str, width: usize) -> String {
     }
 }
 
-fn end_card(g: &Game) -> String {
+fn queue_end_card(out: &mut Vec<u8>, g: &Game) {
     let title = if g.won {
         "✦ DELVE CLEARED ✦"
     } else {
@@ -743,81 +750,167 @@ fn end_card(g: &Game) -> String {
     } else {
         "The swarm closed in. Roll a new hero and try again."
     };
-    let mut out = String::new();
-    out.push_str("\x1b[2J\x1b[H");
+    let inner = COLS - 2;
+    out.clear();
+    queue(out, &Command::BeginSynchronizedUpdate);
+    queue(out, &Command::Clear(ClearType::All));
+    queue(out, &Command::MoveTo(0, 0));
     for row in 1..=TOTAL_ROWS {
-        let cursor = format!("\x1b[{row};1H");
-        out.push_str(&cursor);
+        queue(out, &Command::MoveTo(0, (row - 1) as u16));
         if row >= 5 && row <= 19 {
-            out.push_str("\x1b[48;5;224m\x1b[38;5;54m");
-            out.push(' ');
-            let inner = COLS - 2;
-            if row == 9 {
-                let line = center_pad(title, inner);
-                out.push_str(&line);
+            queue(
+                out,
+                &Command::SetColors(Colors {
+                    foreground: Some(Color::AnsiValue(54)),
+                    background: Some(Color::AnsiValue(224)),
+                }),
+            );
+            let line = if row == 9 {
+                center_pad(title, inner)
             } else if row == 12 {
-                let line = center_pad(subtitle, inner);
-                out.push_str(&line);
+                center_pad(subtitle, inner)
             } else if row == 15 {
-                let line = format!("{} kills  ·  {} points  ·  {:.1}s survived", g.kills, g.score, g.time.min(RUN_SECONDS));
-                out.push_str(&center_pad(&line, inner));
+                let line = format!(
+                    "{} kills  ·  {} points  ·  {:.1}s survived",
+                    g.kills,
+                    g.score,
+                    g.time.min(RUN_SECONDS)
+                );
+                center_pad(&line, inner)
             } else if row == 17 {
                 let line = "Termpire-Rattle · pure Rattle survivor demo";
-                out.push_str(&center_pad(line, inner));
+                center_pad(line, inner)
             } else {
-                out.push_str(&" ".repeat(inner));
-            }
-            out.push(' ');
+                " ".repeat(inner)
+            };
+            queue(out, &Command::Print(format!(" {} ", line)));
         } else {
-            out.push_str("\x1b[48;5;54m\x1b[38;5;230m");
+            queue(
+                out,
+                &Command::SetColors(Colors {
+                    foreground: Some(Color::AnsiValue(230)),
+                    background: Some(Color::AnsiValue(54)),
+                }),
+            );
             let line = if row == 1 {
                 center_pad("✦ TERMPIRE · RATTLE DEMO ✦", COLS)
             } else if row == TOTAL_ROWS {
-                center_pad("swipe-free auto-battler · 30 fps · 256-colour half-block cells", COLS)
+                center_pad(
+                    "swipe-free auto-battler · 30 fps · 256-colour half-block cells",
+                    COLS,
+                )
             } else {
                 " ".repeat(COLS)
             };
-            out.push_str(&line);
+            queue(out, &Command::Print(line));
         }
-        out.push_str("\x1b[0m");
+        queue(out, &Command::ResetColor);
     }
-    let _ = (pad_line, header);
-    out
+    queue(out, &Command::EndSynchronizedUpdate);
+}
+
+fn handle_events(
+    reader: &mut EventReader,
+    paused: &mut bool,
+    quit: &mut bool,
+) -> io::Result<()> {
+    while let Some(event) = reader.try_read()? {
+        if !event.is_key_press() {
+            continue;
+        }
+        if let Event::Key(key) = event {
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => *quit = true,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    *quit = true;
+                }
+                KeyCode::Char('p') | KeyCode::Char(' ') if key.modifiers.is_empty() => {
+                    *paused = !*paused;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wait_until(
+    reader: &mut EventReader,
+    deadline: Instant,
+    paused: &mut bool,
+    quit: &mut bool,
+) -> io::Result<()> {
+    while !*quit {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.duration_since(now);
+        let wait = if remaining > Duration::from_millis(100) {
+            Duration::from_millis(100)
+        } else {
+            remaining
+        };
+        if reader.poll(Some(wait))? {
+            handle_events(reader, paused, quit)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_delve(reader: &mut EventReader) -> io::Result<()> {
+    let mut game = Game::new();
+    let frame_delay = Duration::from_millis(1000 / FPS as u64);
+    let cell = Command::Print("▀".to_string());
+    let mut screen: Vec<u8> = Vec::with_capacity(24 * 1024);
+    let mut paused = false;
+    let mut quit = false;
+    let mut frame = 0usize;
+
+    while frame < RUN_FRAMES && !game.finished() && !quit {
+        if paused {
+            while paused && !quit {
+                if reader.poll(Some(Duration::from_millis(100)))? {
+                    handle_events(reader, &mut paused, &mut quit)?;
+                }
+            }
+        }
+        if quit || frame >= RUN_FRAMES || game.finished() {
+            break;
+        }
+        game.update();
+        let fb = render_world(&game);
+        queue_frame(&mut screen, &game, &fb, &cell);
+        flush(&screen)?;
+        frame += 1;
+        let deadline = Instant::now() + frame_delay;
+        wait_until(reader, deadline, &mut paused, &mut quit)?;
+    }
+
+    if !quit {
+        queue_end_card(&mut screen, &game);
+        flush(&screen)?;
+        let hold = Instant::now() + Duration::from_millis(2800);
+        wait_until(reader, hold, &mut paused, &mut quit)?;
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
-    let mut out = io::stdout();
-    let mut fg_codes = Vec::new();
-    let mut bg_codes = Vec::new();
-    for i in 0..256 {
-        fg_codes.push(format!("\x1b[38;5;{i}m"));
-        bg_codes.push(format!("\x1b[48;5;{i}m"));
-    }
-    let mut game = Game::new();
-    let frame_delay = Duration::from_millis(1000 / FPS as u64);
-    out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J")?;
-    out.flush()?;
-
-    let mut frame = 0;
-    while frame < RUN_FRAMES && !game.finished() {
-        game.update();
-        let fb = render_world(&game);
-        let mut screen = String::new();
-        screen.push_str("\x1b[H");
-        screen.push_str(&header(&game));
-        screen.push_str(&scene_string(&fb, &fg_codes, &bg_codes));
-        screen.push_str(&footer(&game));
-        out.write_all(screen.as_bytes())?;
-        out.flush()?;
-        thread::sleep(frame_delay);
-        frame += 1;
-    }
-    // Hold the loot / result card for a beat so it can be read.
-    let card = end_card(&game);
-    out.write_all(card.as_bytes())?;
-    out.flush()?;
-    thread::sleep(Duration::from_millis(2800));
-    out.write_all(b"\x1b[0m\x1b[?25h\x1b[?1049l")?;
-    out.flush()?;
-    Ok(())
+    let mut reader = EventReader::new()?;
+    let mut raw = RawMode::enable()?;
+    execute(&[
+        Command::EnterAlternateScreen,
+        Command::SetTitle("Termpire-Rattle".to_string()),
+        Command::Hide,
+        Command::Clear(ClearType::All),
+    ])?;
+    let result = run_delve(&mut reader);
+    let _ = execute(&[
+        Command::ResetColor,
+        Command::Show,
+        Command::LeaveAlternateScreen,
+    ]);
+    let _ = raw.restore();
+    result
 }
